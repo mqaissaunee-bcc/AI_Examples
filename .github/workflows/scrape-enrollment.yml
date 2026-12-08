@@ -1,0 +1,87 @@
+name: Scrape enrollment (Fall 2026)
+
+# Daily automated snapshot: pulls section enrollment from Colleague Self-
+# Service, writes an .xlsx into data/26FA/, regenerates the manifest, and
+# commits BOTH in one push.
+#
+# Why we run generate_manifest.py inline instead of relying on the
+# regenerate-manifest workflow to fire in response:
+#
+#   GitHub Actions does NOT trigger follow-on workflows for commits made
+#   using the default GITHUB_TOKEN. That's an anti-loop safety feature.
+#   If we committed the xlsx and relied on a chained workflow to update
+#   the manifest, the chain would never fire. So this workflow does both.
+
+on:
+  # 11:00 UTC daily = 6 AM EST / 7 AM EDT. Cron on GitHub Actions does not
+  # handle DST, so the local time shifts by an hour across the year. For
+  # the current registration-critical window (December-March) this is 6 AM
+  # ET, which is what we want. Revisit around April.
+  schedule:
+    - cron: '0 11 * * *'
+  # Also allow manual runs from the Actions tab for ad hoc refreshes and
+  # for testing before the scheduled run fires.
+  workflow_dispatch:
+
+# Need write permission so the Actions bot can commit the xlsx back.
+permissions:
+  contents: write
+
+jobs:
+  scrape:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install requests openpyxl pandas
+
+      - name: Scrape Fall 2026
+        run: |
+          python3 scripts/scrape_enrollment.py --term 26FA --data-dir data
+
+      - name: Regenerate the Fall 2026 manifest
+        run: |
+          python3 generate_manifest.py --data-dir data/26FA
+
+      - name: Commit and push the snapshot and manifest
+        run: |
+          set -eu
+
+          # Use Eastern time for the stamp so the filename matches the
+          # institutional calendar even though the runner is UTC.
+          today=$(TZ=America/New_York date +%m%d%y)
+          xlsx="data/26FA/26FAR_Course_Enrollment_Report_${today}.xlsx"
+          manifest="data/26FA/manifest.json"
+
+          if [ ! -f "$xlsx" ]; then
+            echo "Expected snapshot file not produced: $xlsx" >&2
+            echo "The scraper may have aborted on the min-sections guard;"
+            echo "check the 'Scrape Fall 2026' step above."
+            exit 1
+          fi
+
+          # Configure git as the GitHub Actions bot
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          # Stage the xlsx AND the regenerated manifest
+          git add "$xlsx" "$manifest"
+
+          if git diff --cached --quiet; then
+            echo "No changes to commit (files identical to repo HEAD)."
+            exit 0
+          fi
+
+          git commit -m "Enrollment snapshot: 26FA ${today}"
+          git push
+
+          echo "Pushed snapshot and manifest for 26FA ${today}."
