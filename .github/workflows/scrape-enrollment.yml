@@ -1,13 +1,16 @@
 name: Scrape enrollment (Fall 2026)
 
 # Daily automated snapshot: pulls section enrollment from Colleague Self-
-# Service, writes an .xlsx into data/26FA/, and commits it. The existing
-# regenerate-manifest workflow then picks up the commit and updates the
-# manifest the dashboard reads.
+# Service, writes an .xlsx into data/26FA/, regenerates the manifest, and
+# commits BOTH in one push.
 #
-# Scope: Fall 2026 only for now. Once Fall proves stable for a week, add
-# jobs for Winterim and Spring by duplicating this file (or parameterize
-# a single workflow — see below).
+# Why we run generate_manifest.py inline instead of relying on the
+# regenerate-manifest workflow to fire in response:
+#
+#   GitHub Actions does NOT trigger follow-on workflows for commits made
+#   using the default GITHUB_TOKEN. That's an anti-loop safety feature.
+#   If we committed the xlsx and relied on a chained workflow to update
+#   the manifest, the chain would never fire. So this workflow does both.
 
 on:
   # 11:00 UTC daily = 6 AM EST / 7 AM EDT. Cron on GitHub Actions does not
@@ -39,25 +42,30 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install requests openpyxl
+          pip install requests openpyxl pandas
 
       - name: Scrape Fall 2026
         run: |
           python3 scripts/scrape_enrollment.py --term 26FA --data-dir data
 
-      - name: Commit and push the snapshot
+      - name: Regenerate the Fall 2026 manifest
+        run: |
+          python3 generate_manifest.py --data-dir data/26FA
+
+      - name: Commit and push the snapshot and manifest
         run: |
           set -eu
 
           # Use Eastern time for the stamp so the filename matches the
           # institutional calendar even though the runner is UTC.
           today=$(TZ=America/New_York date +%m%d%y)
-          file="data/26FA/26FAR_Course_Enrollment_Report_${today}.xlsx"
+          xlsx="data/26FA/26FAR_Course_Enrollment_Report_${today}.xlsx"
+          manifest="data/26FA/manifest.json"
 
-          if [ ! -f "$file" ]; then
-            echo "Expected snapshot file not produced: $file" >&2
+          if [ ! -f "$xlsx" ]; then
+            echo "Expected snapshot file not produced: $xlsx" >&2
             echo "The scraper may have aborted on the min-sections guard;"
-            echo "check the previous step's output."
+            echo "check the 'Scrape Fall 2026' step above."
             exit 1
           fi
 
@@ -65,24 +73,15 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          git add "$file"
+          # Stage the xlsx AND the regenerated manifest
+          git add "$xlsx" "$manifest"
 
-          # Skip the commit if the file is byte-identical to the one in
-          # HEAD (rare — openpyxl re-serialization usually differs even
-          # when the data doesn't, but defend against the trivial case).
           if git diff --cached --quiet; then
-            echo "No changes to commit (file identical to repo HEAD)."
+            echo "No changes to commit (files identical to repo HEAD)."
             exit 0
           fi
 
-          # [skip ci] on the commit message prevents this commit from
-          # triggering the regenerate-manifest workflow in a cascading
-          # chain. We rely on the manifest workflow's own path filter
-          # (data/**) to pick up the change on the NEXT push.
-          #
-          # Actually — the manifest workflow NEEDS to run for the dashboard
-          # to see the new snapshot. So we DO want the chain. Drop [skip ci].
           git commit -m "Enrollment snapshot: 26FA ${today}"
           git push
 
-          echo "Pushed snapshot for 26FA ${today}."
+          echo "Pushed snapshot and manifest for 26FA ${today}."
