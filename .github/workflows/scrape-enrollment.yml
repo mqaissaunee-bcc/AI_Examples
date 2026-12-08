@@ -1,0 +1,88 @@
+name: Scrape enrollment (Fall 2026)
+
+# Daily automated snapshot: pulls section enrollment from Colleague Self-
+# Service, writes an .xlsx into data/26FA/, and commits it. The existing
+# regenerate-manifest workflow then picks up the commit and updates the
+# manifest the dashboard reads.
+#
+# Scope: Fall 2026 only for now. Once Fall proves stable for a week, add
+# jobs for Winterim and Spring by duplicating this file (or parameterize
+# a single workflow — see below).
+
+on:
+  # 11:00 UTC daily = 6 AM EST / 7 AM EDT. Cron on GitHub Actions does not
+  # handle DST, so the local time shifts by an hour across the year. For
+  # the current registration-critical window (December-March) this is 6 AM
+  # ET, which is what we want. Revisit around April.
+  schedule:
+    - cron: '0 11 * * *'
+  # Also allow manual runs from the Actions tab for ad hoc refreshes and
+  # for testing before the scheduled run fires.
+  workflow_dispatch:
+
+# Need write permission so the Actions bot can commit the xlsx back.
+permissions:
+  contents: write
+
+jobs:
+  scrape:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install requests openpyxl
+
+      - name: Scrape Fall 2026
+        run: |
+          python3 scripts/scrape_enrollment.py --term 26FA --data-dir data
+
+      - name: Commit and push the snapshot
+        run: |
+          set -eu
+
+          # Use Eastern time for the stamp so the filename matches the
+          # institutional calendar even though the runner is UTC.
+          today=$(TZ=America/New_York date +%m%d%y)
+          file="data/26FA/26FAR_Course_Enrollment_Report_${today}.xlsx"
+
+          if [ ! -f "$file" ]; then
+            echo "Expected snapshot file not produced: $file" >&2
+            echo "The scraper may have aborted on the min-sections guard;"
+            echo "check the previous step's output."
+            exit 1
+          fi
+
+          # Configure git as the GitHub Actions bot
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add "$file"
+
+          # Skip the commit if the file is byte-identical to the one in
+          # HEAD (rare — openpyxl re-serialization usually differs even
+          # when the data doesn't, but defend against the trivial case).
+          if git diff --cached --quiet; then
+            echo "No changes to commit (file identical to repo HEAD)."
+            exit 0
+          fi
+
+          # [skip ci] on the commit message prevents this commit from
+          # triggering the regenerate-manifest workflow in a cascading
+          # chain. We rely on the manifest workflow's own path filter
+          # (data/**) to pick up the change on the NEXT push.
+          #
+          # Actually — the manifest workflow NEEDS to run for the dashboard
+          # to see the new snapshot. So we DO want the chain. Drop [skip ci].
+          git commit -m "Enrollment snapshot: 26FA ${today}"
+          git push
+
+          echo "Pushed snapshot for 26FA ${today}."
