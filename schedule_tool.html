@@ -1387,12 +1387,26 @@ function detectSessionFromFilename(filename) {
 //   "26SP11_Schedule_Development_for_27SP11STEAM.xlsx" -> "27SP11" (old format)
 function extractTermFromFilename(filename) {
   if (!filename) return null;
-  // Old format first: "..._for_YYSSnSTEAM..." → this is always the TARGET
-  let m = filename.match(/for[_ ]+(\d{2}(?:SP|FA|SU|WI)[A-Z0-9]*?)STEAM/i);
-  if (m) return m[1].toUpperCase();
-  // New format: "STEAM - YYSSn SCHEDULE DEVELOPMENT.xlsx"
-  m = filename.match(/STEAM\s*[-–—]\s*(\d{2}(?:SP|FA|SU|WI)[A-Z0-9]*)/i);
-  if (m) return m[1].toUpperCase();
+  // Normalize to uppercase and collapse any run of non-alphanumeric characters
+  // (spaces, hyphens, en/em dashes, underscores, non-breaking spaces, etc.)
+  // down to a single underscore. This makes the regexes resilient to all the
+  // ways "STEAM - 27FA" might actually be written on disk.
+  const upper = filename.toUpperCase();
+
+  // Old format first: "..._FOR_YYSSnSTEAM..." → captures the TARGET
+  let m = upper.match(/FOR[^A-Z0-9]+(\d{2}(?:SP|FA|SU|WI)[A-Z0-9]{0,4}?)STEAM/);
+  if (m) return m[1];
+
+  // New format: "STEAM<anything-not-alphanumeric>YYSSn..." (handles dash, em-dash,
+  // en-dash, multiple spaces, no spaces, underscores, etc.)
+  m = upper.match(/STEAM[^A-Z0-9]*(\d{2}(?:SP|FA|SU|WI)[A-Z0-9]{0,4})/);
+  if (m) return m[1];
+
+  // Last-ditch fallback: any 2-digit-year + season + optional suffix anywhere
+  // in the filename (lets tool work with unusual rename patterns too).
+  m = upper.match(/(\d{2})(SP|FA|SU|WI)([A-Z0-9]{0,4})/);
+  if (m) return m[1] + m[2] + m[3];
+
   return null;
 }
 
@@ -4642,6 +4656,18 @@ function loadDraft(file) {
       state.sources = data.sources || (data.termLabel ? [{id:'legacy', label:data.termLabel, filename:'legacy'}] : []);
       // Backfill sourceId on legacy drafts
       state.courses.forEach(c => { if (!c.sourceId && state.sources[0]) c.sourceId = state.sources[0].id; });
+      // Re-resolve source labels against the current build's rules. Older
+      // drafts saved before the target-term fix would keep "26FA" style
+      // labels; the new logic upgrades them to "27FA" if the filename is
+      // informative.
+      state.sources.forEach(s => {
+        if (s.filename) {
+          const sampleCourse = state.courses.find(c => c.sourceId === s.id);
+          const sampleTerm = sampleCourse?.term || '';
+          const resolved = resolveTargetLabel(s.filename, sampleTerm);
+          if (resolved) s.label = resolved;
+        }
+      });
       // Restore filters if present (backward compatible with older drafts)
       if (data.filters) {
         state.filters = {
