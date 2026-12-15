@@ -88,6 +88,17 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  .brand .version-tag {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 9.5px;
+    letter-spacing: 0.04em;
+    color: var(--muted);
+    padding: 1px 6px;
+    border-radius: 2px;
+    background: rgba(28, 37, 65, 0.06);
+    cursor: default;
+    white-space: nowrap;
+  }
   .header-actions {
     display: flex;
     gap: 8px;
@@ -972,7 +983,7 @@
 <div class="upload-overlay" id="uploadOverlay">
   <div class="upload-card">
     <div class="ornament">§ § §</div>
-    <h2 class="serif">Schedule Development</h2>
+    <h2 class="serif">Schedule Development <span id="versionTagUpload" style="font-family:'JetBrains Mono',monospace; font-size:11px; color:var(--muted); font-weight:400; padding:2px 7px; border-radius:2px; background:rgba(28,37,65,0.06); vertical-align:middle; margin-left:6px;"></span></h2>
     <p class="tagline">Build the upcoming term from last year's catalog.<br>Drag, assign, refine, export.</p>
     <div class="upload-zone" id="uploadZone">
       <div class="label">Upload Schedule Spreadsheet(s)</div>
@@ -991,6 +1002,7 @@
     <div class="brand">
       <h1 class="serif">Schedule Development</h1>
       <span class="sub" id="termLabel">— No file loaded</span>
+      <span class="version-tag" id="versionTag" title="Tool build date — bumps when meaningful changes ship"></span>
     </div>
     <div class="header-actions">
       <button class="btn ghost" id="addScheduleBtn">＋ Add Schedule</button>
@@ -1182,6 +1194,14 @@ Dr. Olivia Patel
 
 <script>
 // =============================================================================
+// VERSION
+// =============================================================================
+// Shown in the header so chairs can tell which build they're running. Bump
+// this when shipping a meaningful change. Format is date-based (YYYY-MM-DD)
+// so it's easy to tell a fresh download from a stale one.
+const TOOL_VERSION = 'v2026-12-15';
+
+// =============================================================================
 // STATE
 // =============================================================================
 const state = {
@@ -1350,6 +1370,62 @@ function detectSessionFromFilename(filename) {
   return '15W';
 }
 
+// Extract the term code embedded in a schedule filename.
+// Brookdale's filenames are inconsistent about whether this is the SOURCE
+// semester or the TARGET: the 15-week file for 27FA planning is named
+// "STEAM - 27FA SCHEDULE DEVELOPMENT.xlsx" (target), but the 11-week file
+// for 27FA11 planning is named "STEAM - 26FA11 SCHEDULE DEVELOPMENT.xlsx"
+// (source). The caller resolves which it is by comparing against the term
+// found in the row data.
+//
+// Patterns:
+//   "STEAM - 27FA SCHEDULE DEVELOPMENT.xlsx"           -> "27FA"
+//   "STEAM - 26FA11 SCHEDULE DEVELOPMENT.xlsx"         -> "26FA11"
+//   "STEAM - 27FA7A SCHEDULE DEVELOPMENT.xlsx"         -> "27FA7A"
+//   "STEAM - 27SU1 SCHEDULE DEVELOPMENT.xlsx"          -> "27SU1"
+//   "26SP_Schedule_Development_for_27SPSTEAM.xlsx"     -> "27SP"   (old format)
+//   "26SP11_Schedule_Development_for_27SP11STEAM.xlsx" -> "27SP11" (old format)
+function extractTermFromFilename(filename) {
+  if (!filename) return null;
+  // Old format first: "..._for_YYSSnSTEAM..." → this is always the TARGET
+  let m = filename.match(/for[_ ]+(\d{2}(?:SP|FA|SU|WI)[A-Z0-9]*?)STEAM/i);
+  if (m) return m[1].toUpperCase();
+  // New format: "STEAM - YYSSn SCHEDULE DEVELOPMENT.xlsx"
+  m = filename.match(/STEAM\s*[-–—]\s*(\d{2}(?:SP|FA|SU|WI)[A-Z0-9]*)/i);
+  if (m) return m[1].toUpperCase();
+  return null;
+}
+
+// Bump the 2-digit academic year prefix by one. Used when the filename
+// names the SOURCE semester (matching the row data) so we can show the TARGET
+// semester the chair is actually planning. "26FA11" -> "27FA11".
+function bumpAcademicYear(term) {
+  if (!term) return term;
+  const m = term.match(/^(\d{2})([A-Z0-9]+)$/i);
+  if (!m) return term;
+  const yy = (parseInt(m[1], 10) + 1) % 100;
+  return String(yy).padStart(2, '0') + m[2].toUpperCase();
+}
+
+// Decide the display label for a source. Chairs think about what they're
+// PLANNING (target), not what they're planning FROM (source). If the filename's
+// term matches the row data's term, we're looking at a source-named file and
+// bump the year by 1. If they differ, the filename already names the target.
+function resolveTargetLabel(filename, firstTerm) {
+  const fromName = extractTermFromFilename(filename);
+  if (fromName) {
+    const normalizedFirst = (firstTerm || '').toUpperCase();
+    if (fromName === normalizedFirst) {
+      // Filename names the source — bump to get the target
+      return bumpAcademicYear(fromName);
+    }
+    // Filename already names the target
+    return fromName;
+  }
+  // Last resort — use whatever the row data gave us
+  return firstTerm || filename || 'Schedule';
+}
+
 // Returns the session ('15W' / '11W' / '7A' / '7B') a course belongs to,
 // derived from its source. Defaults to '15W' if the source is missing or
 // unknown (e.g., legacy drafts saved before this feature existed).
@@ -1406,6 +1482,12 @@ function loadFromWorkbook(wb, filename, session) {
     changes:  ['changes'],  // matches "CHANGES-Please indicate..." too via startsWith check below
     faculty:  ['tentative faculty', 'faculty'],
     notes:    ['planning notes', 'notes'],
+    // Date columns from the new Brookdale export. Captured so round-tripping
+    // back to Brookdale preserves them; not shown in the UI today.
+    termStart:    ['term start date'],
+    termEnd:      ['term end date'],
+    sectionStart: ['section start date'],
+    sectionEnd:   ['section end date'],
   };
 
   const idx = {};
@@ -1485,6 +1567,11 @@ function loadFromWorkbook(wb, filename, session) {
       changes: get('changes'),
       faculty: get('faculty') || '',
       notes: get('notes') || '',
+      // Date columns preserved for round-trip export. Not editable in the UI.
+      termStart:    get('termStart'),
+      termEnd:      get('termEnd'),
+      sectionStart: get('sectionStart'),
+      sectionEnd:   get('sectionEnd'),
       linkId: null,  // null = standalone; same string = cross-listed siblings
       _origRow: r,
     };
@@ -1514,7 +1601,11 @@ function loadFromWorkbook(wb, filename, session) {
 
   state.sources.push({
     id: sourceId,
-    label: firstTerm || filename || 'Schedule',
+    // Chairs think about what they're PLANNING (target), not what they're
+    // planning FROM (source). resolveTargetLabel handles both filename
+    // conventions — "STEAM - 27FA" (names target) and "STEAM - 26FA11"
+    // (names source, needs +1 year bump).
+    label: resolveTargetLabel(filename, firstTerm),
     filename: filename || 'uploaded',
     session: session || '15W',  // default to 15-week if missing
   });
@@ -1818,6 +1909,65 @@ function performRedo() {
   applySnapshot(snap);
   render();
   showToast(`Redid: ${snap.label}`);
+}
+
+// =============================================================================
+// DUPLICATE (copy a section into a new one)
+// =============================================================================
+// Used by the detail panel's Duplicate button, the Cmd/Ctrl-D shortcut, and
+// Alt-drag on the grid. The copy inherits most fields but gets a new id, a
+// fresh section code, no cross-link, and no _orig snapshot — so it shows as an
+// ADDITION in the Changes tab and column T of the export.
+
+// Given a section code like "MATH-131-001RL", returns the next unused
+// code — "MATH-131-002RL" or higher. Preserves trailing letter suffixes
+// (RL, GL, TL, DE01K, etc.) and pads the numeric chunk to its original width.
+// Collisions check both live courses and deleted-originals (tombstones).
+function nextSectionCode(code) {
+  if (!code) return '(copy)';
+  // Match the LAST numeric chunk of 2+ digits, optionally followed by letters
+  // (e.g. "001RL", "400RL", "DE01K" where "01" is the chunk). This handles
+  // Brookdale's various suffix conventions.
+  const m = code.match(/^(.*?)(\d{2,4})([A-Za-z0-9]*)$/);
+  if (!m) return code + ' (copy)';
+  const prefix = m[1];
+  const padLen = m[2].length;
+  let n = parseInt(m[2], 10);
+  const suffix = m[3];
+  const existing = new Set();
+  state.courses.forEach(c => { if (c.section) existing.add(c.section); });
+  state.deletedOriginals.forEach(c => { if (c.section) existing.add(c.section); });
+  for (let i = 0; i < 1000; i++) {
+    n += 1;
+    const candidate = prefix + String(n).padStart(padLen, '0') + suffix;
+    if (!existing.has(candidate)) return candidate;
+  }
+  return code + ' (copy)';  // fallback shouldn't happen in practice
+}
+
+// Build a new course that's a duplicate of `original`, applying optional
+// overrides (used by Alt-drag to override the day/time). The duplicate is
+// standalone — no cross-link, no _orig baseline — so it behaves like a newly
+// added section. Caller is responsible for pushing it to state.courses and
+// for snapshotting undo.
+function duplicateCourse(original, overrides = {}) {
+  const dup = {
+    ...original,
+    id: 'c_dup_' + Date.now() + '_' + Math.floor(Math.random() * 10000),
+    section: nextSectionCode(original.section),
+    days: Array.isArray(original.days) ? original.days.slice() : [],
+    linkId: null,
+    linkType: null,
+    _orig: undefined,
+    _origRow: undefined,
+    _deletedAt: undefined,
+    justification: '',
+    changes: 'ADDITION',
+  };
+  Object.assign(dup, overrides);
+  // Make sure days is always a fresh array even after overrides
+  if (Array.isArray(dup.days)) dup.days = dup.days.slice();
+  return dup;
 }
 
 function getConflicts(course) {
@@ -2410,7 +2560,10 @@ function renderDetail() {
   const conflicts = getVisibleConflicts(c);
   const linkSiblings = c.linkId ? getLinkSiblings(c).filter(s => s.id !== c.id) : [];
   el.innerHTML = `
-    <div class="detail-section-title">${escapeHtml(c.section || 'New section')}${c.linkId ? ' <span class="link-badge" style="margin-left:4px;">⚯</span>' : ''}${sessionBadgeHtml(c)}</div>
+    <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:4px;">
+      <div class="detail-section-title" style="margin:0;">${escapeHtml(c.section || 'New section')}${c.linkId ? ' <span class="link-badge" style="margin-left:4px;">⚯</span>' : ''}${sessionBadgeHtml(c)}</div>
+      <button type="button" class="btn ghost" id="d_duplicate_top" title="Create a new section that's a copy of this one — same room, time, faculty, with the next available section number" style="font-size:11px; padding:3px 9px; flex-shrink:0;">⎘ Duplicate</button>
+    </div>
     <div style="font-style:italic; color:var(--ink-soft); margin-bottom:12px; font-size:12px;">${escapeHtml(c.title || '')}</div>
 
     ${c.linkId ? `
@@ -2494,6 +2647,9 @@ function renderDetail() {
       </div>` : ''}
 
     <div style="display:flex; gap:6px; margin-top:16px;">
+      <button class="btn" id="d_duplicate" style="flex:1;" title="Create a new section that's a copy of this one. Alt-drag a section to another day to copy it there directly.">⎘ Duplicate</button>
+    </div>
+    <div style="display:flex; gap:6px; margin-top:6px;">
       <button class="btn" id="d_unschedule" style="flex:1;">Unschedule</button>
       <button class="btn accent" id="d_delete" style="flex:1;">Delete</button>
     </div>
@@ -2555,6 +2711,19 @@ function renderDetail() {
       render();
     });
   });
+  const doDuplicate = () => {
+    pushUndoSnapshot(`Duplicate ${c.section || 'section'}`);
+    const dup = duplicateCourse(c);
+    state.courses.push(dup);
+    state.selectedIds = new Set([dup.id]);
+    render();
+    showToast(`Duplicated as ${dup.section}`);
+  };
+  document.getElementById('d_duplicate').addEventListener('click', doDuplicate);
+  // Secondary copy of the button, visible at the top of the detail panel so
+  // laptop users don't have to scroll past Faculty/Notes to find it.
+  const topDupBtn = document.getElementById('d_duplicate_top');
+  if (topDupBtn) topDupBtn.addEventListener('click', doDuplicate);
   document.getElementById('d_unschedule').addEventListener('click', () => {
     pushUndoSnapshot('Unschedule section');
     c.days = []; c.startMin = null; c.endMin = null;
@@ -3221,7 +3390,9 @@ let dragId = null;
 function onCardDragStart(e) {
   dragId = e.currentTarget.dataset.id;
   e.currentTarget.classList.add('dragging');
-  e.dataTransfer.effectAllowed = 'move';
+  // Allow both move and copy; the actual effect is chosen on drop by
+  // whether Alt (Option on Mac) or Ctrl is held.
+  e.dataTransfer.effectAllowed = 'copyMove';
   e.dataTransfer.setData('text/plain', dragId);
 }
 function onCardDragEnd(e) {
@@ -3233,6 +3404,10 @@ function onCellDragOver(e) {
   if (!dragId) return;
   e.preventDefault();
   e.currentTarget.classList.add('drag-over');
+  // Hint the browser to show a "copy" cursor (little + sign) when Alt is held,
+  // and the normal "move" cursor otherwise. This is live — the cursor updates
+  // as the user presses or releases Alt mid-drag.
+  e.dataTransfer.dropEffect = (e.altKey || e.ctrlKey) ? 'copy' : 'move';
 }
 function onCellDragLeave(e) {
   e.currentTarget.classList.remove('drag-over');
@@ -3246,6 +3421,24 @@ function onCellDrop(e) {
   if (!c) return;
   const day = e.currentTarget.dataset.day;
   const min = parseInt(e.currentTarget.dataset.minutes);
+
+  // Alt-drop (or Ctrl-drop on Windows muscle memory) → duplicate instead
+  // of move. The original stays where it was; a fresh standalone section
+  // appears at the drop location.
+  if (e.altKey || e.ctrlKey) {
+    pushUndoSnapshot(`Copy ${c.section || 'section'} to ${day}`);
+    const duration = (c.startMin != null && c.endMin != null) ? (c.endMin - c.startMin) : 75;
+    const dup = duplicateCourse(c, {
+      days: [day],
+      startMin: min,
+      endMin: min + duration,
+    });
+    state.courses.push(dup);
+    state.selectedIds = new Set([dup.id]);
+    render();
+    showToast(`Copied as ${dup.section} on ${day}`);
+    return;
+  }
 
   pushUndoSnapshot(`Move ${c.section || 'section'}`);
 
@@ -3681,15 +3874,21 @@ function exportXlsx() {
     </div>
     ${hasChanges ? `
       <div style="margin-bottom:14px; padding-top:12px; border-top:1px solid var(--rule);">
-        <label style="display:block; cursor:pointer; padding:4px 0;">
-          <input type="checkbox" id="export-color-changes" checked>
-          <strong style="font-weight:600;">Color-code changes for admin review</strong>
-        </label>
-        <div style="font-size:11.5px; color:var(--muted); margin-left:22px; margin-top:4px; line-height:1.5;">
-          <span style="color:var(--leaf); font-weight:600;">●</span> Green = added (${addedCount})<br>
-          <span style="color:var(--gold); font-weight:600;">●</span> Gold = modified (${modifiedCount})<br>
-          <span style="color:var(--conflict); font-weight:600;">●</span> Red = cancelled (${cancelledCount})${tombstoneCount > 0 ? ' or deleted (' + tombstoneCount + ')' : ''}
+        <div style="font-size:11.5px; color:var(--muted); margin-bottom:10px; line-height:1.5;">
+          Column T (<i>CHANGES</i>) will always be populated for any section with a change:
+          <div style="margin-left:4px; margin-top:4px;">
+            <span style="color:var(--leaf); font-weight:600;">●</span> Green = ADDITION (${addedCount})<br>
+            <span style="color:var(--conflict); font-weight:600;">●</span> Red = CANCELLED (${cancelledCount})${tombstoneCount > 0 ? ' or DELETION (' + tombstoneCount + ')' : ''}<br>
+            <span style="color:var(--gold); font-weight:600;">●</span> Gold = CHANGE LOCATION, DAY OR TIME (${modifiedCount})
+          </div>
         </div>
+        <label style="display:block; cursor:pointer; padding:4px 0;">
+          <input type="checkbox" id="export-color-changes">
+          <strong style="font-weight:600;">Also tint the whole row</strong>
+          <div style="font-size:11px; color:var(--muted); margin-left:22px; margin-top:2px; font-style:italic;">
+            Easier to scan a long spreadsheet, but can clash with other formatting.
+          </div>
+        </label>
       </div>
       ${tombstoneCount > 0 ? `
         <label style="display:block; cursor:pointer; padding:4px 0; margin-bottom:10px;">
@@ -3729,85 +3928,180 @@ async function performXlsxExport({ scope, colorize, includeDeletions }) {
   // Sort by section code for stability
   courses.sort((a, b) => (a.section || '').localeCompare(b.section || ''));
 
+  // Export uses the new Brookdale format — the columns Admin expects today.
+  // Column T is the CHANGES column; we populate it with Brookdale's own
+  // vocabulary (ADDITION, DELETION, CHANGE LOCATION DAY OR TIME, CANCELLED)
+  // with colored text so the admin can see at a glance what changed.
+  //
+  // Columns U and V extend past Brookdale's defined range to preserve
+  // Tentative Faculty and Planning Notes for round-trip. The Brookdale
+  // pipeline reads only A–T so these extras don't interfere with submission.
   const headers = [
-    'Term','Institute','Dept','Section','Title','Location','Bldg','Room','Instr Method',
-    'Day','Start Time','End Time','Cap','Enrolled','% Filled','Meeting Times',
-    'Fee/Rate','Fee/Rate AR Code','Status (Open/Cncl/Clsd/wlst)',
-    'Tentative Faculty','Planning Notes'
+    'Sec Term',                  // A
+    'Institute',                 // B
+    'Sec Subject',               // C
+    'Sec Name',                  // D
+    'Sec Short Title',           // E
+    'Sec Location',              // F
+    'Bldg',                      // G
+    'Room',                      // H
+    'Instr Method',              // I
+    'Daysofweek',                // J
+    'Start Time',                // K
+    'End Time',                  // L
+    'Term Start Date',           // M
+    'Term End Date',             // N
+    'Section Start Date',        // O
+    'Section End Date',          // P
+    'Sec Capacity',              // Q
+    'Active Student Count',      // R
+    'Current Status Desc',       // S
+    'CHANGES-Please indicate one of the following and note change details:\nADDITION\nDELETION\nCHANGE LOCATION, DAY OR TIME\nHOLD IN PENDING STATUS', // T
+    'Tentative Faculty',         // U (extra — beyond Brookdale columns)
+    'Planning Notes',            // V (extra — beyond Brookdale columns)
   ];
 
-  // Build with ExcelJS so we can color-code rows
+  // Build with ExcelJS so we can color-code cells
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet('Schedule');
 
-  // Set column widths first (matches the old aoa-based layout)
+  // Column widths
   ws.columns = [
-    {width:8},{width:10},{width:8},{width:18},{width:30},{width:10},{width:6},{width:8},{width:12},
-    {width:8},{width:11},{width:11},{width:6},{width:8},{width:8},{width:50},
-    {width:8},{width:10},{width:14},{width:22},{width:30}
+    {width:9},{width:10},{width:10},{width:18},{width:30},{width:10},{width:6},{width:8},{width:12},
+    {width:10},{width:11},{width:11},{width:14},{width:14},{width:14},{width:14},
+    {width:9},{width:9},{width:18},{width:36},{width:22},{width:30}
   ];
 
   // Header row
   const headerRow = ws.addRow(headers);
   headerRow.font = { bold: true };
+  headerRow.alignment = { wrapText: true, vertical: 'top' };
+  headerRow.height = 56;  // tall enough to show the multi-line column T header
   headerRow.eachCell(cell => {
     cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEFE8DB' } };
     cell.border = { bottom: { style: 'medium', color: { argb: 'FF1C2541' } } };
   });
 
-  // Color palette (ARGB values) for the four states
+  // Color palette for row tints (when the "color-code changes" option is on)
+  // and column T text colors (always applied).
   const COLORS = {
-    added:     { fg: 'FF4D6B4A', bg: 'FFE8F0E2', border: 'FF4D6B4A' }, // leaf green
+    added:     { fg: 'FF2F7A2F', bg: 'FFE8F0E2', border: 'FF4D6B4A' }, // deeper leaf green — more legible
     modified:  { fg: 'FFB08732', bg: 'FFFAEFD2', border: 'FFB08732' }, // gold
-    cancelled: { fg: 'FF8B2E26', bg: 'FFF5DEDB', border: 'FF8B2E26' }, // oxblood
-    deleted:   { fg: 'FF8B2E26', bg: 'FFF5DEDB', border: 'FF8B2E26' }, // oxblood + strikethrough
+    cancelled: { fg: 'FFA91F17', bg: 'FFF5DEDB', border: 'FF8B2E26' }, // deeper red — more legible
+    deleted:   { fg: 'FFA91F17', bg: 'FFF5DEDB', border: 'FF8B2E26' }, // same red + strikethrough
   };
 
+  // Format an ISO/JS date value (or a string like "09/08/2026") back to the
+  // mm/dd/yyyy form Brookdale uses. Returns the input unchanged if we can't
+  // parse it.
+  const fmtDate = (v) => {
+    if (!v) return '';
+    const s = String(v).trim();
+    if (!s) return '';
+    const d = new Date(s);
+    if (!isNaN(d.getTime())) {
+      return `${String(d.getMonth()+1).padStart(2,'0')}/${String(d.getDate()).padStart(2,'0')}/${d.getFullYear()}`;
+    }
+    return s;
+  };
+
+  // Decide what to write in column T for a given course. Returns a {text, kind}
+  // where kind is one of 'added' | 'deleted' | 'cancelled' | 'modified' | null.
+  // Modified sections get a human description of what fields changed, in
+  // Brookdale's "CHANGE LOCATION, DAY OR TIME" vocabulary.
+  const changeNotationFor = (c, isTombstone) => {
+    if (isTombstone) {
+      let t = 'DELETION';
+      if (c.justification) t += ' — ' + c.justification;
+      return { text: t, kind: 'deleted' };
+    }
+    if (!c._orig) {
+      // Added in-app (no import baseline)
+      let t = 'ADDITION';
+      if (c.justification) t += ' — ' + c.justification;
+      return { text: t, kind: 'added' };
+    }
+    // Cancellation: status went from non-Cncl to Cncl
+    if (c._orig.status !== 'Cncl' && c.status === 'Cncl') {
+      let t = 'CANCELLED';
+      if (c.justification) t += ' — ' + c.justification;
+      return { text: t, kind: 'cancelled' };
+    }
+    const diff = getCourseDiff(c);
+    if (!diff || diff.length === 0) return { text: '', kind: null };
+    // Modified — use Brookdale's exact phrase as the lead, then list what changed
+    const fieldNames = diff.map(d => DIFF_FIELD_LABELS[d.field] || d.field);
+    let t = 'CHANGE LOCATION, DAY OR TIME — ' + fieldNames.join(', ');
+    if (c.justification) t += ' — ' + c.justification;
+    return { text: t, kind: 'modified' };
+  };
+
+  // Build a new-format row (22 cells: A through V). Tombstones pass through
+  // the same mapping; the caller decides whether to apply strike styling.
   const courseToRow = (c) => {
     const dayStr = c.days.length ? c.days.join(' ') : '';
     const startStr = c.startMin != null ? fmtTime(c.startMin) : '';
     const endStr = c.endMin != null ? fmtTime(c.endMin) : '';
-    const filled = (c.cap && c.enrolled != null) ? Math.round(c.enrolled / c.cap * 10000) / 100 : '';
-    // Status is written in the human-readable Brookdale form (Active, Cancelled,
-    // etc.) rather than the internal short code (Open, Cncl). Both the current
-    // and prior Brookdale pipelines accept the long form.
     return [
-      c.term || '', c.institute || '', c.dept || '', c.section || '', c.title || '',
-      c.location || '', c.bldg || '', c.room || '', c.method || '',
-      dayStr, startStr, endStr, c.cap || '', c.enrolled || '', filled,
-      c.meeting || '', c.fee || '', c.feeAR || '', denormalizeStatus(c.status),
-      c.faculty || '', c.notes || ''
+      c.term || '',                        // A — Sec Term
+      c.institute || '',                   // B — Institute
+      c.dept || '',                        // C — Sec Subject
+      c.section || '',                     // D — Sec Name
+      c.title || '',                       // E — Sec Short Title
+      c.location || '',                    // F — Sec Location
+      c.bldg || '',                        // G — Bldg
+      c.room || '',                        // H — Room
+      c.method || '',                      // I — Instr Method
+      dayStr,                              // J — Daysofweek
+      startStr,                            // K — Start Time
+      endStr,                              // L — End Time
+      fmtDate(c.termStart),                // M — Term Start Date
+      fmtDate(c.termEnd),                  // N — Term End Date
+      fmtDate(c.sectionStart),             // O — Section Start Date
+      fmtDate(c.sectionEnd),               // P — Section End Date
+      c.cap || '',                         // Q — Sec Capacity
+      c.enrolled || '',                    // R — Active Student Count
+      denormalizeStatus(c.status),         // S — Current Status Desc
+      '',                                  // T — CHANGES (filled below so we can apply text color)
+      c.faculty || '',                     // U — Tentative Faculty (extra)
+      c.notes || '',                       // V — Planning Notes (extra)
     ];
   };
 
-  // Determine each course's change category for coloring
-  const categoryFor = (c) => {
-    if (!colorize) return null;
-    if (c.status === 'Cncl') return 'cancelled';
-    if (!c._orig) return 'added';
-    const diff = getCourseDiff(c);
-    if (diff && diff.length > 0) return 'modified';
-    return null;
-  };
+  const CHANGES_COL = 20; // column T (1-indexed)
 
+  // Write every course row, always populating column T with the change
+  // notation (if any), and optionally tinting the whole row when the
+  // color-code-changes checkbox was on.
   courses.forEach(c => {
     const row = ws.addRow(courseToRow(c));
-    const cat = categoryFor(c);
-    if (cat) {
-      const colors = COLORS[cat];
-      row.eachCell(cell => {
-        cell.font = { color: { argb: colors.fg } };
-        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: colors.bg } };
-      });
-      // Add a subtle left border to make the row stand out
-      row.getCell(1).border = { left: { style: 'medium', color: { argb: colors.border } } };
+    const change = changeNotationFor(c, false);
+    if (change.text) {
+      const colors = COLORS[change.kind];
+      const tCell = row.getCell(CHANGES_COL);
+      tCell.value = change.text;
+      tCell.font = { color: { argb: colors.fg }, bold: true };
+      tCell.alignment = { wrapText: true, vertical: 'top' };
+      // When the user asked for row-tinting too, color the whole row
+      if (colorize) {
+        row.eachCell({ includeEmpty: false }, (cell, colNumber) => {
+          // Don't overwrite the CHANGES cell's bold-colored text
+          if (colNumber === CHANGES_COL) {
+            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: colors.bg } };
+            return;
+          }
+          cell.font = { color: { argb: colors.fg } };
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: colors.bg } };
+        });
+        row.getCell(1).border = { left: { style: 'medium', color: { argb: colors.border } } };
+      }
     }
   });
 
-  // Optionally append deleted-section tombstones at the bottom
+  // Optionally append deleted-section tombstones at the bottom. Each one gets
+  // a DELETION notation in column T plus strikethrough styling for the row.
   if (includeDeletions && state.deletedOriginals.length) {
-    // Spacer row
-    ws.addRow([]);
+    ws.addRow([]);  // spacer
     const sepRow = ws.addRow(['— Deleted sections —', '', '', '', 'These rows existed in the imported schedule but have been removed from the working draft.']);
     sepRow.font = { bold: true, italic: true, color: { argb: 'FF6B6358' } };
     sepRow.getCell(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEFE8DB' } };
@@ -3816,12 +4110,21 @@ async function performXlsxExport({ scope, colorize, includeDeletions }) {
       .sort((a, b) => (a.section || '').localeCompare(b.section || ''))
       .forEach(c => {
         const row = ws.addRow(courseToRow(c));
+        const change = changeNotationFor(c, true);
         const colors = COLORS.deleted;
-        row.eachCell(cell => {
+        // Strike through everything to show it's gone
+        row.eachCell({ includeEmpty: false }, (cell, colNumber) => {
+          if (colNumber === CHANGES_COL) return; // handled below
           cell.font = { color: { argb: colors.fg }, strike: true };
           cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: colors.bg } };
         });
         row.getCell(1).border = { left: { style: 'medium', color: { argb: colors.border } } };
+        // Column T: bold red DELETION note, not struck through
+        const tCell = row.getCell(CHANGES_COL);
+        tCell.value = change.text;
+        tCell.font = { color: { argb: colors.fg }, bold: true };
+        tCell.alignment = { wrapText: true, vertical: 'top' };
+        tCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: colors.bg } };
       });
   }
 
@@ -4451,6 +4754,13 @@ function openAddModal() {
 // EVENT WIRING
 // =============================================================================
 function init() {
+  // Stamp the version into the header and upload screen so chairs can tell
+  // builds apart (helpful when multiple colleagues share downloads).
+  const vTag = document.getElementById('versionTag');
+  if (vTag) vTag.textContent = TOOL_VERSION;
+  const vTagUp = document.getElementById('versionTagUpload');
+  if (vTagUp) vTagUp.textContent = TOOL_VERSION;
+
   // Upload (initial overlay)
   const fi = document.getElementById('fileInput');
   const uz = document.getElementById('uploadZone');
@@ -4720,6 +5030,27 @@ function handleGlobalKeydown(e) {
     return;
   }
 
+  // Cmd/Ctrl-D: duplicate the selected section(s). Works with multi-select.
+  if (cmd && !e.shiftKey && (e.key === 'd' || e.key === 'D')) {
+    if (inField) return;
+    if (state.selectedIds.size === 0) return;
+    e.preventDefault();
+    const ids = [...state.selectedIds];
+    const originals = state.courses.filter(c => ids.includes(c.id));
+    if (!originals.length) return;
+    pushUndoSnapshot(
+      originals.length === 1
+        ? `Duplicate ${originals[0].section || 'section'}`
+        : `Duplicate ${originals.length} sections`
+    );
+    const dups = originals.map(o => duplicateCourse(o));
+    dups.forEach(d => state.courses.push(d));
+    state.selectedIds = new Set(dups.map(d => d.id));
+    render();
+    showToast(`Duplicated ${dups.length} section${dups.length===1?'':'s'}`);
+    return;
+  }
+
   // Delete or Backspace: delete the selected section(s)
   if ((e.key === 'Delete' || e.key === 'Backspace') && !inField) {
     if (state.selectedIds.size === 0) return;
@@ -4755,10 +5086,13 @@ function showShortcutsHelp() {
   // infrastructure if available, otherwise creates an ad-hoc one.
   const isMac = navigator.platform.toLowerCase().includes('mac');
   const cmd = isMac ? '⌘' : 'Ctrl';
+  const alt = isMac ? '⌥' : 'Alt';
   const shortcuts = [
     [`${cmd} Z`, 'Undo'],
     [`${cmd} ⇧ Z`, 'Redo'],
     [`${cmd} Y`, 'Redo (alt)'],
+    [`${cmd} D`, 'Duplicate selected section(s)'],
+    [`${alt}-drag`, 'Drag to another day while holding Alt to copy'],
     ['Delete / Backspace', 'Delete selected section(s)'],
     ['Click', 'Select section'],
     [`${cmd} Click`, 'Toggle section in selection'],
