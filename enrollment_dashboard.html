@@ -2,9 +2,43 @@
 <!--
   Enrollment Dashboard — Brookdale Community College
   ====================================================
-  Version:  v5.42
-  Date:     December 8, 2026
-  Features: Change — removed the static "Fall 2026" label (and the ·
+  Version:  v5.45
+  Date:     December 15, 2026
+  Features: Change — dropped losers from the Trajectory signal
+            entirely. Card is now gainers-only (top 10 by delta) in a
+            single-column layout. Removes the "Losers (N)" column from
+            expanded view, the "-N" rows from the collapsed preview,
+            and the loser flag from section tiles. Consistent with
+            v5.38's removal of per-section loser badges — the dashboard
+            no longer surfaces negative framing of individual
+            sections. The separate "Lost Enrollment" panel in the
+            Enrollment Over Time view is unchanged; that lives in a
+            different analytical context (historical trajectory of a
+            single POT) and is opt-in via its own section. Built on
+            v5.44.
+
+  v5.44 (previous):
+            Capped Trajectory gainers at top 10. The expanded
+            trajectory card was showing every section with any positive
+            delta vs. the 7-day-ago snapshot, which on busy registration
+            days meant 40+ rows — way past "biggest movers" territory.
+            Now the gainers list caps at the top 10 by delta (desc), so
+            the card and the "↑ Gainers (N)" count stay actionable.
+            Built on v5.43.
+
+  v5.43 (previous):
+            Tightened the Capacity Pressure signal filter. Previously
+            surfaced sections with waitlist >= 5 OR sections 95%+ full
+            with any waitlist (even just 1-2 students). The second
+            branch was too noisy: a section at 23/24 with one student
+            waiting isn't an actionable "add capacity" signal. Now
+            only sections with real waitlist pressure (5+ students
+            waiting) show in the Capacity Pressure card and get the
+            Pressure badge on their section tile. Card description and
+            documentation comments updated to match. Built on v5.42.
+
+  v5.42 (previous):
+            Removed the static "Fall 2026" label (and the ·
             divider) that sat between the title and the term picker pill.
             The picker pill already shows the currently-selected term
             and POT in full (e.g. "Fall 2026 — 15 Weeks"), so the
@@ -138,11 +172,11 @@
             sitting between the census bar and the fill/location filters.
             Surfaces three signal types when they fire in the active
             (term, POT) view:
-              1. Capacity pressure — sections with waitlist >= 5 or at
-                 95%+ fill with any waitlist. Candidates to add capacity.
-              2. 7-day trajectory — biggest gainers/losers vs. a snapshot
-                 from ~7 days ago (fires when a 5-10 day prior snapshot
-                 exists in the same POT).
+              1. Capacity pressure — sections with waitlist >= 5.
+                 Candidates to add capacity.
+              2. 7-day trajectory — top 10 gainers vs. a snapshot from
+                 ~7 days ago (fires when a 5-10 day prior snapshot
+                 exists in the same POT). Losers dropped in v5.45.
               3. At-risk sections — < 50% fill with >= 1 enrolled. Only
                  fires in the final 21 days before a POT starts (the
                  cancellation decision window).
@@ -5236,10 +5270,10 @@
    *
    * Three signal types surface what matters this week:
    *
-   *   1. Capacity pressure — sections with waitlist >= 5, or 95%+ full
-   *      with any waitlist. Candidates to add capacity.
-   *   2. 7-day trajectory  — sections whose enrollment moved most in the
-   *      last ~7 days (requires a snapshot from 5-10 days ago).
+   *   1. Capacity pressure — sections with waitlist >= 5.
+   *      Candidates to add capacity.
+   *   2. 7-day trajectory  — top 10 gainers vs. a snapshot from ~7
+   *      days ago (requires a snapshot from 5-10 days ago).
    *   3. At-risk sections  — < 50% full with at least 1 enrolled. Only
    *      fires in the final 3 weeks before a POT starts (cancellation
    *      decision window).
@@ -5318,11 +5352,12 @@
     // --- 1. Capacity pressure ---
     const pressure = rows
       .filter(r => {
+        // v5.43: Only show sections with real waitlist pressure (>=5).
+        // Previously also surfaced 95%+ full with any waitlist, but that
+        // was too noisy — most flagged sections had just 1-2 students
+        // waiting, not an actionable signal to add capacity.
         const wl = Number(r['Wait List']) || 0;
-        const cap = Number(r.Capacity) || 0;
-        const enr = Number(r['Enrolled Students']) || 0;
-        const fill = cap > 0 ? (enr / cap * 100) : 0;
-        return wl >= 5 || (fill >= 95 && wl >= 1);
+        return wl >= 5;
       })
       .sort((a, b) => {
         // Rank by waitlist desc, then by fill desc
@@ -5355,9 +5390,13 @@
           return { row: r, delta, prev, now };
         })
         .filter(Boolean);
-      const gainers = movers.filter(m => m.delta > 0).sort((a, b) => b.delta - a.delta);
-      const losers  = movers.filter(m => m.delta < 0).sort((a, b) => a.delta - b.delta);
-      trajectory = { gainers, losers };
+      // v5.45: Losers dropped from trajectory. The signal is about
+      // sections pulling people in — the actionable insight for chairs
+      // during registration. Sections losing enrollment are usually
+      // noise (one student dropping) or already captured by Capacity
+      // Pressure not firing. v5.44 capped gainers at top 10; that stays.
+      const gainers = movers.filter(m => m.delta > 0).sort((a, b) => b.delta - a.delta).slice(0, 10);
+      trajectory = { gainers };
     }
 
     // --- 3. At-risk (underfill) ---
@@ -5392,8 +5431,7 @@
     };
     pressure.forEach(r => addFlag(r.Section, 'pressure'));
     if (trajectory) {
-      trajectory.gainers.slice(0, 10).forEach(m => addFlag(m.row.Section, 'gainer'));
-      trajectory.losers.slice(0, 10).forEach(m => addFlag(m.row.Section, 'loser'));
+      trajectory.gainers.forEach(m => addFlag(m.row.Section, 'gainer'));
     }
     if (underfill) underfill.forEach(r => addFlag(r.Section, 'atrisk'));
 
@@ -5456,7 +5494,7 @@
             <span class="sig-card-title">Capacity pressure</span>
             <span class="sig-card-count" data-count="${sig.pressure.length}">0</span>
           </div>
-          <div class="sig-card-desc">Sections with heavy waitlists or near-capacity with people waiting. Candidates to add capacity.</div>
+          <div class="sig-card-desc">Sections with heavy waitlists (5+ students waiting). Candidates to add capacity.</div>
           <div class="sig-card-preview">${preview}</div>
           ${sig.pressure.length > 3 ? `<div class="sig-card-more">Click to see all ${sig.pressure.length} ↓</div>` : ''}
           <div class="sig-full-list">${full}</div>
@@ -5464,47 +5502,31 @@
         </div>`);
     }
 
-    // --- Trajectory card ---
-    if (sig.trajectory && (sig.trajectory.gainers.length > 0 || sig.trajectory.losers.length > 0)) {
+    // --- Trajectory card (v5.45: gainers only) ---
+    if (sig.trajectory && sig.trajectory.gainers.length > 0) {
       const topUp = sig.trajectory.gainers.slice(0, 3);
-      const topDown = sig.trajectory.losers.slice(0, 3);
-      const previewRows = [];
-      topUp.forEach(m => previewRows.push(`
+      const previewRows = topUp.map(m => `
         <div class="sig-prev-row">
           <span class="sig-prev-label">${escapeHtml(m.row.Section)}</span>
           <span class="sig-prev-stat sig-up">+${m.delta}</span>
-        </div>`));
-      topDown.forEach(m => previewRows.push(`
-        <div class="sig-prev-row">
-          <span class="sig-prev-label">${escapeHtml(m.row.Section)}</span>
-          <span class="sig-prev-stat sig-down">${m.delta}</span>
-        </div>`));
-      const renderMoverCol = (arr, cls, label) => {
-        if (arr.length === 0) return `<div class="sig-traj-col"><h4>${label}</h4><div style="font-size:11px;color:var(--ink-mute);">None</div></div>`;
-        const items = arr.map(m => `
-          <div class="sig-full-row">
-            <span class="sig-sec">${escapeHtml(m.row.Section)}</span>
-            <span class="sig-title">${escapeHtml(m.row['Course Title'] || '')}</span>
-            <span class="sig-stat ${cls}">${m.delta > 0 ? '+' : ''}${m.delta} (${m.prev}→${m.now})</span>
-          </div>`).join('');
-        return `<div class="sig-traj-col"><h4>${label}</h4>${items}</div>`;
-      };
-      const totalMovers = sig.trajectory.gainers.length + sig.trajectory.losers.length;
+        </div>`).join('');
+      const fullRows = sig.trajectory.gainers.map(m => `
+        <div class="sig-full-row">
+          <span class="sig-sec">${escapeHtml(m.row.Section)}</span>
+          <span class="sig-title">${escapeHtml(m.row['Course Title'] || '')}</span>
+          <span class="sig-stat sig-up">+${m.delta} (${m.prev}→${m.now})</span>
+        </div>`).join('');
+      const totalMovers = sig.trajectory.gainers.length;
       cards.push(`
         <div class="signal-card" data-signal="trajectory" style="--sig-color: var(--info);">
           <div class="sig-card-head">
             <span class="sig-card-title">${sig.trajectoryDaysSpan}-day trajectory</span>
             <span class="sig-card-count" data-count="${totalMovers}">0</span>
           </div>
-          <div class="sig-card-desc">Biggest enrollment moves vs. ${sig.trajectoryDaysSpan} days ago. Top gainers & losers.</div>
-          <div class="sig-card-preview">${previewRows.join('')}</div>
-          ${totalMovers > previewRows.length ? `<div class="sig-card-more">Click to see all ${totalMovers} ↓</div>` : ''}
-          <div class="sig-full-list">
-            <div class="sig-trajectory">
-              ${renderMoverCol(sig.trajectory.gainers, 'sig-up', `↑ Gainers (${sig.trajectory.gainers.length})`)}
-              ${renderMoverCol(sig.trajectory.losers, 'sig-down', `↓ Losers (${sig.trajectory.losers.length})`)}
-            </div>
-          </div>
+          <div class="sig-card-desc">Biggest enrollment gainers vs. ${sig.trajectoryDaysSpan} days ago.</div>
+          <div class="sig-card-preview">${previewRows}</div>
+          ${totalMovers > 3 ? `<div class="sig-card-more">Click to see all ${totalMovers} ↓</div>` : ''}
+          <div class="sig-full-list">${fullRows}</div>
           <div class="sig-collapse" data-collapse="trajectory">Collapse ↑</div>
         </div>`);
     }
