@@ -510,6 +510,9 @@
   .session-badge.s-11W { background: rgba(58, 70, 99, 0.10);  color: #3a4663; }
   .session-badge.s-7A  { background: rgba(176, 135, 50, 0.14); color: #8b6620; }
   .session-badge.s-7B  { background: rgba(77, 107, 74, 0.14);  color: #3d5840; }
+  .session-badge.s-SU1 { background: rgba(139, 46, 38, 0.10);  color: #8b2e26; }
+  .session-badge.s-SU2 { background: rgba(66, 103, 115, 0.12); color: #2c5564; }
+  .session-badge.s-SU3 { background: rgba(107, 72, 107, 0.12); color: #5a3a5a; }
   /* Session tints — applied to the whole card so non-15W sessions stand out on
      the grid even when cards are too small to read text. 15W gets no tint
      (it's the default). The tint color is reinforced with a thin right-edge
@@ -520,6 +523,12 @@
   .course-card.session-7A  { background: rgba(176, 135, 50, 0.16); border-right: 3px solid #b08732; }
   .grid-card.session-7B,
   .course-card.session-7B  { background: rgba(77, 107, 74, 0.16); border-right: 3px solid #4d6b4a; }
+  .grid-card.session-SU1,
+  .course-card.session-SU1 { background: rgba(139, 46, 38, 0.11);  border-right: 3px solid #8b2e26; }
+  .grid-card.session-SU2,
+  .course-card.session-SU2 { background: rgba(66, 103, 115, 0.13); border-right: 3px solid #2c5564; }
+  .grid-card.session-SU3,
+  .course-card.session-SU3 { background: rgba(107, 72, 107, 0.13); border-right: 3px solid #5a3a5a; }
   .grid-card.linked {
     /* subtle dotted outline to hint it's a group */
     box-shadow: var(--shadow-sm), inset 0 0 0 1px rgba(176,135,50,0.25);
@@ -1024,6 +1033,9 @@
           <option value="11W">11-week</option>
           <option value="7A">7-week (first half)</option>
           <option value="7B">7-week (second half)</option>
+          <option value="SU1">Summer session 1</option>
+          <option value="SU2">Summer session 2</option>
+          <option value="SU3">Summer session 3</option>
         </select>
       </div>
       <div class="unscheduled-list" id="unscheduledList"></div>
@@ -1233,19 +1245,61 @@ function fmtTime(mins) {
   return `${h}:${String(m).padStart(2,'0')} ${ampm}`;
 }
 
+// Normalize a status value from either the old-style vocabulary
+// (Open / Cncl / Clsd / Wlst / Froz / Pending) or the new Brookdale export
+// vocabulary (Active / Cancelled) into the internal values the rest of the
+// tool expects. The internal set is Open / Cncl / Clsd / Wlst / Froz / Pending.
+// Unknown values pass through unchanged; empty values default to Open.
+function normalizeStatus(raw) {
+  if (!raw) return 'Open';
+  const s = String(raw).trim();
+  const k = s.toLowerCase();
+  if (k === 'active') return 'Open';
+  if (k === 'cancelled' || k === 'canceled') return 'Cncl';
+  if (k === 'closed') return 'Clsd';
+  if (k === 'waitlist' || k === 'waitlisted' || k === 'waitlist closed') return 'Wcls';
+  if (k === 'frozen') return 'Froz';
+  if (k === 'pending' || k === 'hold' || k === 'on hold') return 'Pending';
+  // Already one of the short codes, or a value we don't recognize — pass through
+  return s;
+}
+
+// Reverse of normalizeStatus — when writing back to a Brookdale-format .xlsx
+// we restore the human-readable status words so the downstream system sees
+// what it expects.
+function denormalizeStatus(internal) {
+  if (!internal) return '';
+  const k = String(internal).trim();
+  if (k === 'Open')    return 'Active';
+  if (k === 'Cncl')    return 'Cancelled';
+  if (k === 'Clsd')    return 'Closed';
+  if (k === 'Wcls')    return 'Waitlist Closed';
+  if (k === 'Froz')    return 'Frozen';
+  if (k === 'Pending') return 'Pending';
+  return k;
+}
+
 // =============================================================================
 // SESSION DETECTION
 // =============================================================================
-// Schedule files come in three flavors at this institution: 15-week (full
-// semester, the default), 11-week (mid-term start), and 7-week (first half
-// "7A" or second half "7B"). The session lives on the source, not the course,
-// since every row in a single uploaded file shares the same calendar.
+// Schedule files come in several flavors at this institution:
+//   15-week (full fall or spring semester, the default)
+//   11-week (mid-term start, fall or spring)
+//   7-week first half  (7A) / second half (7B), fall or spring
+//   Summer sessions SU1, SU2, SU3 (three successive summer sub-terms)
+// The session lives on the source, not the course, since every row in a single
+// uploaded file shares the same calendar.
 //
 // Filename patterns observed:
 //   26SP_Schedule_Development_for_27SPSTEAM.xlsx       -> 15W (no number)
 //   26SP11_Schedule_Development_for_27SP11STEAM.xlsx   -> 11W
-//   26SP07A_Schedule_Development_for_27SP07ASTEAM.xlsx -> 7A (guessed pattern)
-//   26SP07B_...                                         -> 7B
+//   STEAM - 27FA SCHEDULE DEVELOPMENT.xlsx             -> 15W (no number after FA)
+//   STEAM - 26FA11 SCHEDULE DEVELOPMENT.xlsx           -> 11W
+//   STEAM - 27FA7A SCHEDULE DEVELOPMENT.xlsx           -> 7A
+//   STEAM - 27FA7B SCHEDULE DEVELOPMENT.xlsx           -> 7B
+//   STEAM - 27SU1 SCHEDULE DEVELOPMENT.xlsx            -> SU1
+//   STEAM - 27SU2 SCHEDULE DEVELOPMENT.xlsx            -> SU2
+//   STEAM - 27SU3 SCHEDULE DEVELOPMENT.xlsx            -> SU3
 // We auto-detect from the filename, then ALWAYS show a confirmation dialog so
 // the user can override.
 
@@ -1254,6 +1308,9 @@ const SESSION_LABELS = {
   '11W': '11-week (mid-term start)',
   '7A':  '7-week, first half',
   '7B':  '7-week, second half',
+  'SU1': 'Summer session 1',
+  'SU2': 'Summer session 2',
+  'SU3': 'Summer session 3',
 };
 
 const SESSION_BADGE_COLORS = {
@@ -1262,22 +1319,29 @@ const SESSION_BADGE_COLORS = {
   '11W': { bg: 'rgba(58, 70, 99, 0.10)',  text: '#3a4663' },  // slate
   '7A':  { bg: 'rgba(176, 135, 50, 0.14)', text: '#8b6620' }, // warm gold-brown
   '7B':  { bg: 'rgba(77, 107, 74, 0.14)',  text: '#3d5840' }, // cool moss-green
+  // Summer sessions — distinct hues from the fall/spring set so they can coexist on screen
+  'SU1': { bg: 'rgba(139, 46, 38, 0.10)',  text: '#8b2e26' }, // oxblood (warm)
+  'SU2': { bg: 'rgba(66, 103, 115, 0.12)', text: '#2c5564' }, // teal
+  'SU3': { bg: 'rgba(107, 72, 107, 0.12)', text: '#5a3a5a' }, // dusty plum
 };
 
 function detectSessionFromFilename(filename) {
   if (!filename) return '15W';
-  // Look for SP or FA followed by a session marker.
-  // Examples that should match:
-  //   26SP -> 15W
-  //   26SP11, SP11 -> 11W
-  //   26SP07A, SP7A, SP07A -> 7A
-  //   26SP07B, SP7B -> 7B
-  const m = filename.match(/(?:SP|FA|SU|WI)\s*(\d{0,2})\s*([AB]?)/i);
+  // Look for SP / FA / SU / WI followed by a session marker. Case-insensitive.
+  // The regex is anchored on a word-boundary-ish position (digits or start-of-term)
+  // so "STEAM" doesn't accidentally match "EA" or similar.
+  const m = filename.match(/(?:^|[^A-Z])(SP|FA|SU|WI)\s*(\d{0,2})\s*([AB]?)/i);
   if (!m) return '15W';
-  const num = m[1] || '';
-  const ab = (m[2] || '').toUpperCase();
+  const prefix = (m[1] || '').toUpperCase();
+  const num = m[2] || '';
+  const ab = (m[3] || '').toUpperCase();
   // Strip leading zeros for comparison
   const numClean = num.replace(/^0+/, '');
+  // Summer sub-terms SU1 / SU2 / SU3
+  if (prefix === 'SU' && (numClean === '1' || numClean === '2' || numClean === '3')) {
+    return 'SU' + numClean;
+  }
+  // Fall / Spring 7-week halves
   if (numClean === '7' && (ab === 'A' || ab === 'B')) return '7' + ab;
   if (numClean === '7') return '7A'; // ambiguous → guess A; user confirms
   if (numClean === '11') return '11W';
@@ -1310,33 +1374,58 @@ function loadFromWorkbook(wb, filename, session) {
   if (rows.length < 2) throw new Error('Empty spreadsheet');
 
   const headers = rows[0].map(h => h ? String(h).trim() : '');
-  // Map columns - based on the format we know
+
+  // Map columns by alias. Each logical field has a list of acceptable header
+  // names (case-insensitive), tried in order — first match wins. This handles
+  // both the older format ("Section", "Dept", "Status") and the newer Brookdale
+  // export format ("Sec Name", "Sec Subject", "Current Status Desc", etc.).
+  //
+  // IMPORTANT for dept: on some summer exports both "Sec Subject" (course prefix
+  // like AUTO, BIOL) AND "Department 1" exist. We want "Sec Subject" since the
+  // course prefix is what filters and groups by.
+  const ALIASES = {
+    term:     ['sec term', 'term'],
+    institute:['institute'],
+    section:  ['sec name', 'section'],
+    title:    ['sec short title', 'short title', 'title'],
+    dept:     ['sec subject', 'subject', 'dept', 'department'],
+    location: ['sec location', 'location'],
+    bldg:     ['bldg', 'building'],
+    room:     ['room'],
+    method:   ['instr method', 'instructional method', 'method'],
+    day:      ['daysofweek', 'days of week', 'days', 'day'],
+    start:    ['start time', 'start'],
+    end:      ['end time', 'end'],
+    cap:      ['sec capacity', 'capacity', 'cap'],
+    enrolled: ['active student count', 'enrolled'],
+    filled:   ['% filled', 'percent filled', 'fill rate'],
+    meeting:  ['meeting times', 'meeting'],
+    fee:      ['fee/rate', 'fee'],
+    feeAR:    ['fee/rate ar code', 'fee ar code', 'fee/rate ar'],
+    status:   ['current status desc', 'status (open/cncl/clsd/wlst)', 'status'],
+    changes:  ['changes'],  // matches "CHANGES-Please indicate..." too via startsWith check below
+    faculty:  ['tentative faculty', 'faculty'],
+    notes:    ['planning notes', 'notes'],
+  };
+
   const idx = {};
-  headers.forEach((h, i) => {
-    const k = h.toLowerCase();
-    if (k.startsWith('term')) idx.term = i;
-    else if (k.startsWith('institute')) idx.institute = i;
-    else if (k === 'dept') idx.dept = i;
-    else if (k === 'section') idx.section = i;
-    else if (k === 'title') idx.title = i;
-    else if (k === 'location') idx.location = i;
-    else if (k === 'bldg') idx.bldg = i;
-    else if (k === 'room') idx.room = i;
-    else if (k.includes('instr method')) idx.method = i;
-    else if (k === 'day') idx.day = i;
-    else if (k === 'start time') idx.start = i;
-    else if (k === 'end time') idx.end = i;
-    else if (k === 'cap') idx.cap = i;
-    else if (k === 'enrolled') idx.enrolled = i;
-    else if (k.includes('% filled')) idx.filled = i;
-    else if (k.includes('meeting times')) idx.meeting = i;
-    else if (k === 'fee/rate') idx.fee = i;
-    else if (k.includes('fee/rate ar')) idx.feeAR = i;
-    else if (k.startsWith('status')) idx.status = i;
-    else if (k.startsWith('changes')) idx.changes = i;
-    else if (k.startsWith('tentative faculty')) idx.faculty = i;
-    else if (k.startsWith('planning notes')) idx.notes = i;
-  });
+  const lowerHeaders = headers.map(h => h.toLowerCase());
+  for (const [field, candidates] of Object.entries(ALIASES)) {
+    for (const cand of candidates) {
+      // Exact match first
+      let i = lowerHeaders.indexOf(cand);
+      // Then startsWith for headers that have trailing text (e.g.
+      // "CHANGES-Please indicate..." or multi-line headers)
+      if (i < 0) i = lowerHeaders.findIndex(h => h.startsWith(cand));
+      if (i >= 0 && !(field in idx)) { idx[field] = i; break; }
+    }
+  }
+
+  // Minimum viable columns — if we can't find the section code and day columns,
+  // the file isn't a schedule spreadsheet in a form we recognize.
+  if (idx.section == null) {
+    throw new Error('Could not find a section-code column. Expected "Sec Name" or "Section" in the header row.');
+  }
 
   // Register source
   const sourceId = 's' + Date.now() + '_' + Math.floor(Math.random() * 1000);
@@ -1392,7 +1481,7 @@ function loadFromWorkbook(wb, filename, session) {
       meeting: get('meeting'),
       fee: get('fee'),
       feeAR: get('feeAR'),
-      status: get('status') || 'Open',
+      status: normalizeStatus(get('status')),
       changes: get('changes'),
       faculty: get('faculty') || '',
       notes: get('notes') || '',
@@ -3679,11 +3768,14 @@ async function performXlsxExport({ scope, colorize, includeDeletions }) {
     const startStr = c.startMin != null ? fmtTime(c.startMin) : '';
     const endStr = c.endMin != null ? fmtTime(c.endMin) : '';
     const filled = (c.cap && c.enrolled != null) ? Math.round(c.enrolled / c.cap * 10000) / 100 : '';
+    // Status is written in the human-readable Brookdale form (Active, Cancelled,
+    // etc.) rather than the internal short code (Open, Cncl). Both the current
+    // and prior Brookdale pipelines accept the long form.
     return [
       c.term || '', c.institute || '', c.dept || '', c.section || '', c.title || '',
       c.location || '', c.bldg || '', c.room || '', c.method || '',
       dayStr, startStr, endStr, c.cap || '', c.enrolled || '', filled,
-      c.meeting || '', c.fee || '', c.feeAR || '', c.status || '',
+      c.meeting || '', c.fee || '', c.feeAR || '', denormalizeStatus(c.status),
       c.faculty || '', c.notes || ''
     ];
   };
