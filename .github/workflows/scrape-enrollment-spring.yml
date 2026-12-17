@@ -6,20 +6,9 @@ name: Scrape enrollment (Spring 2027)
 # (15-week, 11-week, 7A, 7B) — the scraper hits each POT in POT_CODES["27SP"]
 # and merges them into one spreadsheet.
 #
-# This workflow fires TWICE DAILY via two cron-job.org jobs (morning at
-# 6:17 AM ET and afternoon at 5:47 PM ET). The scraper is invoked with
-# --include-time so each run produces a distinct file:
-#     27SPR_Course_Enrollment_Report_MMDDYY_HHMM.xlsx
-# This preserves intraday trajectory in the dashboard (morning snapshot
-# and evening snapshot are both kept rather than the second overwriting
-# the first).
-#
-# IMPORTANT: Laura's manual uploads continue to use the older date-only
-# naming (27SPR_Course_Enrollment_Report_MMDDYY.xlsx). The manifest
-# generator and dashboard both recognize BOTH naming patterns, so her
-# workflow is uninterrupted — her file for a given day sits alongside
-# the automated AM/PM files for the same day in the same data/27SP/
-# folder.
+# Triggered exclusively via cron-job.org -> workflow_dispatch API.
+# Once-daily for now; twice-daily (with timestamped filenames) is a
+# planned upgrade once the current pattern proves stable.
 
 on:
   workflow_dispatch:
@@ -57,38 +46,34 @@ jobs:
           set -eu
 
           today=$(TZ=America/New_York date +%m%d%y)
-          # Glob the pattern because --include-time means we don't know
-          # the exact HHMM the scraper wrote (it's "now" in ET). Confirm
-          # at least one snapshot file for today exists.
-          shopt -s nullglob
-          matches=(data/27SP/27SPR_Course_Enrollment_Report_${today}_*.xlsx)
-          if [ ${#matches[@]} -eq 0 ]; then
-            echo "No snapshot file produced for today (${today})." >&2
+          snapshot="data/27SP/27SPR_Course_Enrollment_Report_${today}.xlsx"
+          manifest="data/27SP/manifest.json"
+
+          if [ ! -f "$snapshot" ]; then
+            echo "Expected snapshot file not produced: $snapshot" >&2
             echo "The scraper may have aborted on the min-sections guard;"
             echo "check the previous step's output."
             exit 1
           fi
 
-          manifest="data/27SP/manifest.json"
-
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          # Stage every today-dated snapshot plus the manifest. In normal
-          # operation only one new snapshot exists per run, but staging
-          # the glob is defensive in case a prior push failed partway
-          # through.
-          git add data/27SP/27SPR_Course_Enrollment_Report_${today}_*.xlsx "$manifest"
+          git add "$snapshot" "$manifest"
 
           if git diff --cached --quiet; then
             echo "No changes to commit."
             exit 0
           fi
 
-          git commit -m "Enrollment snapshot: 27SP ${today} (automated)"
+          git commit -m "Enrollment snapshot: 27SP ${today}"
 
-          # Defend against push races — see Winterim workflow comments.
+          # Defend against push races: if another workflow (or human
+          # commit) has pushed to main while this job was running,
+          # rebase our single commit on top of the updated main before
+          # pushing. The rebase is safe because our commit only touches
+          # files in data/27SP/ — no other workflow writes there.
           git pull --rebase origin main
           git push
 
-          echo "Pushed snapshot(s) and manifest for 27SP ${today}."
+          echo "Pushed snapshot and manifest for 27SP ${today}."
