@@ -6,8 +6,7 @@ name: Scrape enrollment (Spring 2027)
 # (15-week, 11-week, 7A, 7B) — the scraper hits each POT in POT_CODES["27SP"]
 # and merges them into one spreadsheet.
 #
-# Triggered exclusively via cron-job.org -> workflow_dispatch API, like
-# the Winterim workflow.
+# Triggered exclusively via cron-job.org -> workflow_dispatch API.
 
 on:
   workflow_dispatch:
@@ -66,6 +65,13 @@ jobs:
           fi
 
           git commit -m "Enrollment snapshot: 27SP ${today}"
+
+          # Defend against push races: if another workflow (or human
+          # commit) has pushed to main while this job was running,
+          # rebase our single commit on top of the updated main before
+          # pushing. The rebase is safe because our commit only touches
+          # files in data/27SP/ — no other workflow writes there.
+          git pull --rebase origin main
           git push
 
           echo "Pushed snapshot and manifest for 27SP ${today}."

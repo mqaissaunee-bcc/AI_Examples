@@ -4,11 +4,14 @@ name: Scrape enrollment (Winterim 2027)
 # Colleague Self-Service, writes an .xlsx into data/27WN/, regenerates
 # the manifest, and commits both.
 #
-# Triggered exclusively via cron-job.org -> workflow_dispatch API. We
-# removed GitHub's internal `schedule:` block when Fall automation shifted
-# to cron-job.org (see repo history, Dec 16) — GitHub's cron was firing
-# scheduled runs hours late and racing with cron-job.org, which caused
-# duplicate commits and alert-noise on partial failures.
+# Winterim is a compressed 3-week session with far fewer sections than
+# Fall or Spring (typically 30-50 total). The default --min-sections=100
+# guard in the scraper, which is a sensible floor for full-term scrapes,
+# trips every time for Winterim. We override it to 20 here — enough of a
+# floor to catch a genuine endpoint failure (0 sections) but low enough
+# not to false-trip on legitimate Winterim data.
+#
+# Triggered exclusively via cron-job.org -> workflow_dispatch API.
 
 on:
   workflow_dispatch:
@@ -35,7 +38,7 @@ jobs:
 
       - name: Scrape Winterim 2027
         run: |
-          python3 scripts/scrape_enrollment.py --term 27WN --data-dir data
+          python3 scripts/scrape_enrollment.py --term 27WN --data-dir data --min-sections 20
 
       - name: Regenerate the Winterim 2027 manifest
         run: |
@@ -67,6 +70,13 @@ jobs:
           fi
 
           git commit -m "Enrollment snapshot: 27WN ${today}"
+
+          # Defend against push races: if another workflow (or human
+          # commit) has pushed to main while this job was running,
+          # rebase our single commit on top of the updated main before
+          # pushing. The rebase is safe because our commit only touches
+          # files in data/27WN/ — no other workflow writes there.
+          git pull --rebase origin main
           git push
 
           echo "Pushed snapshot and manifest for 27WN ${today}."
