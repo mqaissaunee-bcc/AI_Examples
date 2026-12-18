@@ -1,0 +1,79 @@
+name: Scrape enrollment (Spring 2027)
+
+# Daily automated snapshot: pulls Spring 2027 section enrollment from
+# Colleague Self-Service, writes an .xlsx into data/27SP/, regenerates
+# the manifest, and commits both. Spring covers multiple parts of term
+# (15-week, 11-week, 7A, 7B) — the scraper hits each POT in POT_CODES["27SP"]
+# and merges them into one spreadsheet.
+#
+# Triggered exclusively via cron-job.org -> workflow_dispatch API.
+# Once-daily for now; twice-daily (with timestamped filenames) is a
+# planned upgrade once the current pattern proves stable.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  scrape:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install requests openpyxl pandas
+
+      - name: Scrape Spring 2027
+        run: |
+          python3 scripts/scrape_enrollment.py --term 27SP --data-dir data
+
+      - name: Regenerate the Spring 2027 manifest
+        run: |
+          python3 generate_manifest.py --data-dir data/27SP
+
+      - name: Commit and push the snapshot and manifest
+        run: |
+          set -eu
+
+          today=$(TZ=America/New_York date +%m%d%y)
+          snapshot="data/27SP/27SPR_Course_Enrollment_Report_${today}.xlsx"
+          manifest="data/27SP/manifest.json"
+
+          if [ ! -f "$snapshot" ]; then
+            echo "Expected snapshot file not produced: $snapshot" >&2
+            echo "The scraper may have aborted on the min-sections guard;"
+            echo "check the previous step's output."
+            exit 1
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add "$snapshot" "$manifest"
+
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+            exit 0
+          fi
+
+          git commit -m "Enrollment snapshot: 27SP ${today}"
+
+          # Defend against push races: if another workflow (or human
+          # commit) has pushed to main while this job was running,
+          # rebase our single commit on top of the updated main before
+          # pushing. The rebase is safe because our commit only touches
+          # files in data/27SP/ — no other workflow writes there.
+          git pull --rebase origin main
+          git push
+
+          echo "Pushed snapshot and manifest for 27SP ${today}."

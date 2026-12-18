@@ -74,6 +74,7 @@ COLUMNS = [
     "Term", "Course", "Course Title", "Capacity", "Enrolled Students",
     "Avail Seats", "Wait List", "Course Credit", "Total Student Credit Hours",
     "Instructor", "Meeting Days", "Section Start Time", "Location", "Room", "Mode",
+
 ]
 
 # Colleague Days integers to compact day abbreviations.
