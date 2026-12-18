@@ -2,20 +2,29 @@
 <!--
   Enrollment Dashboard — Brookdale Community College
   ====================================================
-  Version:  v5.45
-  Date:     December 15, 2026
-  Features: Change — dropped losers from the Trajectory signal
-            entirely. Card is now gainers-only (top 10 by delta) in a
-            single-column layout. Removes the "Losers (N)" column from
-            expanded view, the "-N" rows from the collapsed preview,
-            and the loser flag from section tiles. Consistent with
-            v5.38's removal of per-section loser badges — the dashboard
-            no longer surfaces negative framing of individual
-            sections. The separate "Lost Enrollment" panel in the
-            Enrollment Over Time view is unchanged; that lives in a
-            different analytical context (historical trajectory of a
-            single POT) and is opt-in via its own section. Built on
-            v5.44.
+  Version:  v5.46
+  Date:     December 18, 2026
+  Features: Change — normalizeRawRow now aliases the legacy "Section
+            Times" column header to "Section Start Time" when the latter
+            is missing. The scraper briefly used "Section Times" (Dec 8-17,
+            2026) before being renamed to match Laura's uploads and this
+            dashboard's field reader. All Fall 2026 archived snapshots
+            still carry the legacy name, so they displayed TBA for every
+            section's time even though real meeting times were in the
+            data. One-sided alias — only fires when "Section Start Time"
+            is absent, so canonical files are unaffected. Backward-compat
+            only; no changes needed to those archive files. Built on v5.45.
+
+  v5.45 (previous):
+            Dropped losers from the Trajectory signal entirely. Card is
+            now gainers-only (top 10 by delta) in a single-column layout.
+            Removes the "Losers (N)" column from expanded view, the "-N"
+            rows from the collapsed preview, and the loser flag from
+            section tiles. Consistent with v5.38's removal of per-section
+            loser badges — the dashboard no longer surfaces negative
+            framing of individual sections. The separate "Lost Enrollment"
+            panel in the Enrollment Over Time view is unchanged; that
+            lives in a different analytical context. Built on v5.44.
 
   v5.44 (previous):
             Capped Trajectory gainers at top 10. The expanded
@@ -3428,6 +3437,19 @@
         normalized = normalized === r ? { ...r } : normalized;
         normalized['Section Fill %'] = (enr / cap) * 100;
       }
+    }
+
+    // v5.46: Alias legacy "Section Times" column to "Section Start Time".
+    // The scraper wrote "Section Times" from Dec 8 through Dec 17, 2026
+    // (renamed to "Section Start Time" to match Laura's uploads and this
+    // dashboard's field reader). Fall 2026's archived snapshots still have
+    // the legacy column name — without this alias they display TBA in the
+    // TIME column even though real meeting times are in the data. Only
+    // aliases when the new-name field is empty, so files that have both
+    // (shouldn't happen, but defensive) prefer the canonical name.
+    if (!normalized['Section Start Time'] && normalized['Section Times']) {
+      normalized = normalized === r ? { ...r } : normalized;
+      normalized['Section Start Time'] = normalized['Section Times'];
     }
 
     return normalized;
