@@ -55,9 +55,17 @@ POT_CODES = {
 
 # Output columns, matching the dashboard-expected simplified format
 # (dashboard's v5.33.7 normalizeRawRow handles this layout).
+#
+# "Course Credit" — per-section credit value (e.g. 3.0 for a 3-credit
+# course). Added 2026-12-17 after noticing the dashboard's CR column was
+# displaying 0 for all scraped sections. The scraper was computing
+# "Total Student Credit Hours" (enrolled × credit) correctly, but the
+# dashboard reads per-section credits from a separate "Course Credit"
+# column that was missing from scraper output. Laura's manual uploads
+# always had both columns.
 COLUMNS = [
     "Term", "Course", "Course Title", "Capacity", "Enrolled Students",
-    "Avail Seats", "Wait List", "Total Student Credit Hours",
+    "Avail Seats", "Wait List", "Course Credit", "Total Student Credit Hours",
     "Instructor", "Meeting Days", "Section Times", "Location", "Room", "Mode",
 ]
 
@@ -373,7 +381,8 @@ def section_to_row(s):
         enrolled,
         s.get("Available"),
         s.get("Waitlisted"),
-        enrolled * credit,
+        credit,              # Course Credit (per-section)
+        enrolled * credit,   # Total Student Credit Hours (SCH = enr × credit)
         instructor_string(s),
         days,
         section_times,
