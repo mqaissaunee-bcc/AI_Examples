@@ -55,10 +55,25 @@ POT_CODES = {
 
 # Output columns, matching the dashboard-expected simplified format
 # (dashboard's v5.33.7 normalizeRawRow handles this layout).
+#
+# "Course Credit" — per-section credit value (e.g. 3.0 for a 3-credit
+# course). Added 2026-12-17 after noticing the dashboard's CR column was
+# displaying 0 for all scraped sections. The scraper was computing
+# "Total Student Credit Hours" (enrolled × credit) correctly, but the
+# dashboard reads per-section credits from a separate "Course Credit"
+# column that was missing from scraper output. Laura's manual uploads
+# always had both columns.
+#
+# "Section Start Time" — meeting time for the section, e.g. "9:00 AM-
+# 10:15 AM". Renamed 2026-12-18 from "Section Times" after sections
+# showed TBA in the dashboard despite having times in the scraped file.
+# The dashboard reads r['Section Start Time'] exactly; the earlier
+# "Section Times" header didn't match so the dashboard fell through
+# to its TBA default. Laura's uploads use "Section Start Time".
 COLUMNS = [
     "Term", "Course", "Course Title", "Capacity", "Enrolled Students",
-    "Avail Seats", "Wait List", "Total Student Credit Hours",
-    "Instructor", "Meeting Days", "Section Times", "Location", "Room", "Mode",
+    "Avail Seats", "Wait List", "Course Credit", "Total Student Credit Hours",
+    "Instructor", "Meeting Days", "Section Start Time", "Location", "Room", "Mode",
 ]
 
 # Colleague Days integers to compact day abbreviations.
@@ -298,11 +313,72 @@ def mode_from_loc(code):
     return "Online" if code in ONLINE_LOCS else "Face-to-Face"
 
 
+def extract_credits(s):
+    """
+    Pull the credit-hour value from a Colleague section. Colleague Self-
+    Service uses varying field names across installations; try the most
+    common candidates in priority order. Returns a float, or 0.0 if no
+    credit value is found.
+
+    Candidates checked:
+      - MinimumCredits (original — many installations)
+      - Credits (common alternate — Brookdale may use this)
+      - CreditHours (less common)
+      - Ceus (continuing education)
+      - Course.MinimumCredits / Course.Credits (nested fallback)
+    """
+    for key in ("MinimumCredits", "Credits", "CreditHours", "Ceus"):
+        v = s.get(key)
+        if v not in (None, "", 0, 0.0):
+            try:
+                return float(v)
+            except (ValueError, TypeError):
+                pass
+
+    # Nested fallback — some responses put credits inside a Course sub-object.
+    course = s.get("Course") or {}
+    if isinstance(course, dict):
+        for key in ("MinimumCredits", "Credits", "CreditHours"):
+            v = course.get(key)
+            if v not in (None, "", 0, 0.0):
+                try:
+                    return float(v)
+                except (ValueError, TypeError):
+                    pass
+
+    return 0.0
+
+
+# Diagnostic — set via env var SCRAPE_DEBUG_FIELDS=1 to dump the field
+# names on the first section with enrolled students, so we can see what
+# Colleague actually returns if credits are missing.
+_debug_dumped = False
+
+
+def _maybe_dump_section_fields(s):
+    global _debug_dumped
+    import os
+    if _debug_dumped or not os.environ.get("SCRAPE_DEBUG_FIELDS"):
+        return
+    if (s.get("Enrolled") or 0) <= 0:
+        return  # wait for a section that definitely has credit-bearing students
+    _debug_dumped = True
+    import json
+    print("\n[DEBUG] Dumping all top-level field names from first enrolled section:",
+          file=sys.stderr)
+    for k in sorted(s.keys()):
+        v = s.get(k)
+        preview = repr(v)[:80]
+        print(f"  {k}: {preview}", file=sys.stderr)
+    print(file=sys.stderr)
+
+
 def section_to_row(s):
     """Flatten one Colleague section dict into the dashboard's column order."""
+    _maybe_dump_section_fields(s)
     cap = s.get("Capacity") or 0
     enrolled = s.get("Enrolled") or 0
-    credit = s.get("MinimumCredits") or 0
+    credit = extract_credits(s)
     section_times, days, rooms = meetings_strings(s)
     return [
         s.get("TermId"),
@@ -312,7 +388,8 @@ def section_to_row(s):
         enrolled,
         s.get("Available"),
         s.get("Waitlisted"),
-        enrolled * credit,
+        credit,              # Course Credit (per-section)
+        enrolled * credit,   # Total Student Credit Hours (SCH = enr × credit)
         instructor_string(s),
         days,
         section_times,
@@ -342,6 +419,12 @@ def today_stamp_et():
     return dt.datetime.now(ZoneInfo("America/New_York")).strftime("%m%d%y")
 
 
+def now_stamp_et_with_time():
+    """MMDDYY_HHMM in America/New_York. Use when multiple scrapes per day
+    need distinct filenames (e.g., Spring's twice-daily automation)."""
+    return dt.datetime.now(ZoneInfo("America/New_York")).strftime("%m%d%y_%H%M")
+
+
 # ------------------------------------------------------------------------
 # Main
 # ------------------------------------------------------------------------
@@ -354,7 +437,16 @@ def main():
                     help="Root data directory (default: data)")
     ap.add_argument("--date", default=None,
                     help="MMDDYY stamp for the output filename "
-                         "(default: today in America/New_York)")
+                         "(default: today in America/New_York). Mutually "
+                         "exclusive with --include-time.")
+    ap.add_argument("--include-time", action="store_true",
+                    help="Append _HHMM (America/New_York) to the filename "
+                         "stamp so multiple scrapes on the same day produce "
+                         "distinct files. Required when a term is scraped "
+                         "more than once per day (e.g., Spring's AM + PM "
+                         "automation). Default off preserves the historical "
+                         "MMDDYY-only naming used for one-per-day scrapes "
+                         "and for Laura's manual uploads.")
     ap.add_argument("--min-sections", type=int, default=100,
                     help="Abort if fewer than this many sections scraped "
                          "across all POTs (guards against partial captures)")
@@ -392,7 +484,12 @@ def main():
 
     # Build rows and write workbook
     rows = [section_to_row(s) for s in all_sections]
-    stamp = args.date or today_stamp_et()
+    if args.date:
+        stamp = args.date
+    elif args.include_time:
+        stamp = now_stamp_et_with_time()
+    else:
+        stamp = today_stamp_et()
     out_path = (Path(args.data_dir) / fam
                 / f"{fam}R_Course_Enrollment_Report_{stamp}.xlsx")
     write_workbook(rows, out_path)
