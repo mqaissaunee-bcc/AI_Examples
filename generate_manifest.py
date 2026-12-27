@@ -7,6 +7,18 @@ Discovers snapshot files in the specified data directory and writes
 source file, and any required content filter. Preserves custom top-level
 manifest fields (goals, etc.) across regenerations.
 
+v4 (2026-12-17): Added support for timestamped filenames, needed for the
+twice-daily Spring 2027 automation. The scraper now optionally stamps
+_HHMM onto the filename (America/New_York) in addition to _MMDDYY, so
+multiple scrapes per day produce distinct files:
+    27SPR_Course_Enrollment_Report_121826_0617.xlsx  (morning)
+    27SPR_Course_Enrollment_Report_121826_1747.xlsx  (evening)
+The parser recognizes both the timestamped and date-only patterns. Date-
+only files still work exactly as before — Laura's manual uploads and
+Fall's historical archive are unaffected. Timestamped snapshots carry a
+new 'time' field ('HH:MM') and a time-aware id ('YYYY-MM-DD-HHMM-POT')
+so the dashboard can order and address them intraday.
+
 v3 (2026-10-26): Added support for single-session terms (Winterim, Summer-
 single). The bare term code in the Term column previously always mapped to
 the '15W' POT (the Fall/Spring convention). For a single-session term like
@@ -26,6 +38,7 @@ pass --allow-field-removal.
 Usage:
     python3 generate_manifest.py --data-dir data/26FA
     python3 generate_manifest.py --data-dir data/27WN
+    python3 generate_manifest.py --data-dir data/27SP
     python3 generate_manifest.py --data-dir data/26FA --allow-field-removal
 """
 
@@ -137,17 +150,48 @@ def build_config(term_code):
 # ==============================================================================
 def parse_date_from_filename(filename):
     """
-    Extract MMDDYY date from filenames ending with _MMDDYY.xlsx or space
-    MMDDYY.xlsx. Returns a date object or None if no match.
+    Extract date (and optional time) from a snapshot filename.
+
+    Recognizes two patterns, checked in order:
+      1. Timestamped (v4):  ..._MMDDYY_HHMM.xlsx
+      2. Date-only:         ..._MMDDYY.xlsx  (also accepts a space before)
+
+    Returns a (date, time_str) tuple:
+      - date: a datetime.date, or None if no match
+      - time_str: 'HH:MM' if the timestamped pattern matched, else None
     """
-    m = re.search(r'[_ ](\d{2})(\d{2})(\d{2})\.xlsx?$', filename, re.IGNORECASE)
-    if not m:
-        return None
-    mm, dd, yy = m.groups()
-    try:
-        return date(2000 + int(yy), int(mm), int(dd))
-    except ValueError:
-        return None
+    # Timestamped: _MMDDYY_HHMM.xlsx (new in v4 for twice-daily Spring)
+    m = re.search(
+        r'[_ ](\d{2})(\d{2})(\d{2})_(\d{2})(\d{2})\.xlsx?$',
+        filename,
+        re.IGNORECASE,
+    )
+    if m:
+        mm, dd, yy, hh, mi = m.groups()
+        try:
+            d = date(2000 + int(yy), int(mm), int(dd))
+            # Validate hours/minutes are in-range before accepting the match.
+            # An out-of-range time just means this isn't actually a
+            # timestamped file — fall through to the date-only pattern.
+            if 0 <= int(hh) <= 23 and 0 <= int(mi) <= 59:
+                return d, f"{hh}:{mi}"
+        except ValueError:
+            pass
+
+    # Date-only: _MMDDYY.xlsx or ' MMDDYY.xlsx' (space-separated)
+    m = re.search(
+        r'[_ ](\d{2})(\d{2})(\d{2})\.xlsx?$',
+        filename,
+        re.IGNORECASE,
+    )
+    if m:
+        mm, dd, yy = m.groups()
+        try:
+            return date(2000 + int(yy), int(mm), int(dd)), None
+        except ValueError:
+            return None, None
+
+    return None, None
 
 
 def detect_individual_pot_from_filename(filename, config):
@@ -162,6 +206,20 @@ def detect_individual_pot_from_filename(filename, config):
 
 def is_combined_file(filename, config):
     return bool(config['combined_pattern'].match(filename))
+
+
+def _make_snapshot_id(date_iso, time_str, pot):
+    """
+    Build a unique snapshot id.
+
+    For date-only snapshots the id is the historical 'YYYY-MM-DD-POT' form,
+    preserving backward compat with the dashboard. For timestamped snapshots
+    (v4), the HHMM is inserted so morning and evening snapshots on the same
+    date have distinct ids: 'YYYY-MM-DD-HHMM-POT'.
+    """
+    if time_str:
+        return f"{date_iso}-{time_str.replace(':', '')}-{pot}"
+    return f"{date_iso}-{pot}"
 
 
 # ==============================================================================
@@ -189,8 +247,9 @@ def read_sheet(path):
 def discover_individual_snapshots(data_root, config):
     """
     Find per-POT files in subfolders or loose in data_root. Returns a list of
-    dicts: {'file': relpath_from_data_root, 'date': date, 'pot': pot_code}.
-    Subfolder-based discovery is preferred over prefix-based for loose files.
+    dicts: {'file': relpath_from_data_root, 'date': date, 'time': str|None,
+    'pot': pot_code}. Subfolder-based discovery is preferred over prefix-based
+    for loose files.
     """
     results = []
     seen_paths = set()
@@ -200,13 +259,13 @@ def discover_individual_snapshots(data_root, config):
         if not pot_dir.exists():
             continue
         for xlsx_path in sorted(pot_dir.glob('*.xlsx')):
-            date_val = parse_date_from_filename(xlsx_path.name)
+            date_val, time_val = parse_date_from_filename(xlsx_path.name)
             if not date_val:
                 print(f"  WARNING: could not parse date from {pot}/{xlsx_path.name} — skipping",
                       file=sys.stderr)
                 continue
             rel = f"{pot}/{xlsx_path.name}"
-            results.append({'file': rel, 'date': date_val, 'pot': pot})
+            results.append({'file': rel, 'date': date_val, 'time': time_val, 'pot': pot})
             seen_paths.add(xlsx_path.resolve())
 
     for xlsx_path in sorted(data_root.glob('*.xlsx')):
@@ -219,12 +278,12 @@ def discover_individual_snapshots(data_root, config):
             print(f"  WARNING: could not detect POT from loose file {xlsx_path.name} — skipping",
                   file=sys.stderr)
             continue
-        date_val = parse_date_from_filename(xlsx_path.name)
+        date_val, time_val = parse_date_from_filename(xlsx_path.name)
         if not date_val:
             print(f"  WARNING: could not parse date from {xlsx_path.name} — skipping",
                   file=sys.stderr)
             continue
-        results.append({'file': xlsx_path.name, 'date': date_val, 'pot': pot})
+        results.append({'file': xlsx_path.name, 'date': date_val, 'time': time_val, 'pot': pot})
 
     return results
 
@@ -233,7 +292,8 @@ def discover_combined_snapshots(data_root, config):
     """
     Find combined files in data_root. Reads each to determine which POTs are
     present via the Term column. Returns a list of dicts:
-      {'file': filename, 'date': date, 'pot_map': {pot: term_value, ...}}
+      {'file': filename, 'date': date, 'time': str|None,
+       'pot_map': {pot: term_value, ...}}
     """
     if not ENABLE_COMBINED_FILES:
         return []
@@ -243,7 +303,7 @@ def discover_combined_snapshots(data_root, config):
         if not is_combined_file(xlsx_path.name, config):
             continue
 
-        date_val = parse_date_from_filename(xlsx_path.name)
+        date_val, time_val = parse_date_from_filename(xlsx_path.name)
         if not date_val:
             print(f"  WARNING: could not parse date from combined file {xlsx_path.name} — skipping",
                   file=sys.stderr)
@@ -280,7 +340,12 @@ def discover_combined_snapshots(data_root, config):
                   file=sys.stderr)
             continue
 
-        results.append({'file': xlsx_path.name, 'date': date_val, 'pot_map': pot_map})
+        results.append({
+            'file': xlsx_path.name,
+            'date': date_val,
+            'time': time_val,
+            'pot_map': pot_map,
+        })
 
     return results
 
@@ -292,8 +357,14 @@ def build_snapshot_entries(individual, combined):
     """
     Merge individual and combined snapshot descriptors into a single sorted
     snapshot list. Collision policy: for any (date, pot) also covered by a
-    combined file, the combined entry wins and the individual entry is
-    silently dropped.
+    combined file (of any time-of-day), the combined entry wins and the
+    individual entry is silently dropped. Multiple combined files for the
+    same (date, pot) at different times are all kept — that's the twice-
+    daily case.
+
+    v4: snapshot entries now carry a 'time' field (HH:MM) when their source
+    filename included one. Sort order is (date, time-asc, pot) with date-only
+    entries sorting first within their date.
     """
     snapshots = []
 
@@ -304,13 +375,16 @@ def build_snapshot_entries(individual, combined):
 
     for c in combined:
         for pot, term_val in sorted(c['pot_map'].items()):
-            snapshots.append({
-                'id': f"{c['date'].isoformat()}-{pot}",
+            entry = {
+                'id': _make_snapshot_id(c['date'].isoformat(), c.get('time'), pot),
                 'date': c['date'].isoformat(),
                 'part_of_term': pot,
                 'file': c['file'],
                 'pot_term_filter': term_val,
-            })
+            }
+            if c.get('time'):
+                entry['time'] = c['time']
+            snapshots.append(entry)
 
     dropped_by_collision = 0
     for i in individual:
@@ -318,14 +392,21 @@ def build_snapshot_entries(individual, combined):
         if key in combined_coverage:
             dropped_by_collision += 1
             continue
-        snapshots.append({
-            'id': f"{i['date'].isoformat()}-{i['pot']}",
+        entry = {
+            'id': _make_snapshot_id(i['date'].isoformat(), i.get('time'), i['pot']),
             'date': i['date'].isoformat(),
             'part_of_term': i['pot'],
             'file': i['file'],
-        })
+        }
+        if i.get('time'):
+            entry['time'] = i['time']
+        snapshots.append(entry)
 
-    snapshots.sort(key=lambda s: (s['date'], s['part_of_term']))
+    # Sort (date, time, pot). Empty string sorts before any 'HH:MM', so
+    # date-only entries land first within their date. Within a date, this
+    # gives chronological order: Laura's upload (if any) → morning scrape →
+    # evening scrape.
+    snapshots.sort(key=lambda s: (s['date'], s.get('time') or '', s['part_of_term']))
     return snapshots, dropped_by_collision
 
 
@@ -450,11 +531,13 @@ def main():
 
     combined_entries = sum(1 for s in snapshots if 'pot_term_filter' in s)
     individual_entries = len(snapshots) - combined_entries
+    timestamped_entries = sum(1 for s in snapshots if 'time' in s)
 
     print(f"Wrote {manifest_path}")
     print(f"  {len(snapshots)} snapshot entries total")
     print(f"    from combined files:   {combined_entries}")
     print(f"    from individual files: {individual_entries}")
+    print(f"    with intraday timestamp (v4): {timestamped_entries}")
     if dropped_by_collision:
         print(f"  {dropped_by_collision} individual entries dropped due to collision with combined files")
     if combined:
