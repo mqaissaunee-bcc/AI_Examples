@@ -1,0 +1,1199 @@
+<!DOCTYPE html>
+<!--
+  Brookdale Schedule Planner — Spring 2027 Prototype
+  ====================================================
+  Version:  v0.1
+  Date:     December 29, 2026
+  Status:   PROTOTYPE — not an official registration tool.
+
+  What this is:
+    Student-facing companion to the Enrollment Dashboard. Students pick a
+    program (or browse by subject), filter sections by POT/modality/day/
+    time, drop sections into "My Schedule" to see a weekly grid with
+    conflict detection.
+
+  Data source:
+    Reads data/27SP/manifest.json and the latest 15W/11W/7A/7B snapshots
+    the same way the main dashboard does. Any scrape that lands in the
+    dashboard lands here — no separate pipeline.
+
+  Known gaps (deliberate for the prototype):
+    - Program/prereq data is hardcoded for Cybersecurity, Networking,
+      Engineering. Real catalog data comes from a separate catalog
+      scrape (next build).
+    - No save/share (no URL state encoding yet).
+    - No prereq blocking — only visual warnings via program templates.
+    - Doesn't know about course variable credits, waitlist auto-promote,
+      restrictions, etc. — Self-Service is the authority.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Brookdale Schedule Planner — Spring 2027</title>
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+  <style>
+    :root {
+      --bg: #f6f3ec;
+      --surface: #fefcf7;
+      --ink: #1f2320;
+      --ink-soft: #52584f;
+      --ink-mute: #8d9087;
+      --accent: #005826;
+      --accent-soft: #4a8a5f;
+      --warn: #c0392b;
+      --wait: #d99e2b;
+      --good: #558049;
+      --info: #3b6ba5;
+      --rule: #d6cfbe;
+      --rule-soft: #eae4d2;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: 'Georgia', 'Times New Roman', serif;
+      background: var(--bg);
+      color: var(--ink);
+      min-height: 100vh;
+    }
+    header {
+      background: var(--surface);
+      border-bottom: 1px solid var(--rule);
+      padding: 20px 32px 16px;
+    }
+    header h1 {
+      font-size: 24px;
+      margin: 0 0 4px;
+      letter-spacing: -0.01em;
+    }
+    header .subline {
+      font-size: 13px;
+      color: var(--ink-soft);
+    }
+    header .disclaimer {
+      margin-top: 10px;
+      font-size: 12px;
+      padding: 8px 12px;
+      background: color-mix(in srgb, var(--wait) 10%, transparent);
+      border-left: 3px solid var(--wait);
+      color: var(--ink);
+      font-family: 'Helvetica Neue', sans-serif;
+    }
+    header .disclaimer strong { color: var(--warn); }
+
+    main {
+      display: grid;
+      grid-template-columns: 300px 1fr 400px;
+      gap: 24px;
+      padding: 24px 32px;
+      min-height: calc(100vh - 160px);
+    }
+    @media (max-width: 1200px) {
+      main { grid-template-columns: 1fr; }
+    }
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--rule);
+      border-radius: 6px;
+      padding: 16px;
+    }
+    .panel h2 {
+      font-size: 13px;
+      font-family: 'Helvetica Neue', sans-serif;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--ink-soft);
+      margin: 0 0 12px;
+      border-bottom: 1px solid var(--rule-soft);
+      padding-bottom: 8px;
+    }
+
+    /* Program / subject picker */
+    .picker-group { margin-bottom: 20px; }
+    .picker-label {
+      font-size: 11px;
+      font-family: 'Helvetica Neue', sans-serif;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--ink-mute);
+      display: block;
+      margin-bottom: 6px;
+    }
+    .picker-chip {
+      display: inline-block;
+      padding: 4px 10px;
+      margin: 2px 2px 2px 0;
+      font-family: 'Helvetica Neue', sans-serif;
+      font-size: 12px;
+      border: 1px solid var(--rule);
+      border-radius: 4px;
+      background: var(--surface);
+      color: var(--ink);
+      cursor: pointer;
+      user-select: none;
+    }
+    .picker-chip.is-active {
+      background: var(--accent);
+      color: var(--surface);
+      border-color: var(--accent);
+    }
+    .picker-chip:hover:not(.is-active) {
+      background: var(--rule-soft);
+    }
+
+    .program-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-top: 4px;
+    }
+    .program-list .picker-chip {
+      display: block;
+      margin: 0;
+      text-align: left;
+    }
+
+    /* Filter row above section list */
+    .filter-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 16px;
+      padding: 12px;
+      background: var(--rule-soft);
+      border-radius: 4px;
+    }
+    .filter-group {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .filter-group-label {
+      font-size: 11px;
+      font-family: 'Helvetica Neue', sans-serif;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--ink-mute);
+      margin-right: 4px;
+    }
+
+    /* Section cards */
+    .section-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .section-card {
+      border: 1px solid var(--rule);
+      border-radius: 4px;
+      padding: 12px 14px;
+      background: var(--surface);
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 12px;
+      align-items: start;
+      transition: border-color 0.1s;
+    }
+    .section-card.is-selected {
+      border-color: var(--accent);
+      background: color-mix(in srgb, var(--accent) 5%, var(--surface));
+    }
+    .section-card.is-full {
+      opacity: 0.7;
+    }
+    .sc-id {
+      font-family: 'Helvetica Neue', sans-serif;
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+    .sc-title {
+      font-size: 15px;
+      margin: 2px 0 6px;
+      color: var(--ink);
+    }
+    .sc-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      font-family: 'Helvetica Neue', sans-serif;
+      font-size: 12px;
+      color: var(--ink-soft);
+    }
+    .sc-meta b { color: var(--ink); font-weight: 600; }
+    .sc-tag {
+      display: inline-block;
+      padding: 2px 7px;
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      border-radius: 3px;
+      font-family: 'Helvetica Neue', sans-serif;
+    }
+    .sc-tag.pot-15 { background: #e8e1cc; color: #5c4a1e; }
+    .sc-tag.pot-11 { background: #d4e4d6; color: #2a5230; }
+    .sc-tag.pot-7a { background: #e0dbe9; color: #4b3b63; }
+    .sc-tag.pot-7b { background: #e5d8d4; color: #6e4432; }
+    .sc-tag.mode-online { background: #cde0f0; color: #214b74; }
+    .sc-tag.mode-in-person { background: #e0e4d5; color: #44523a; }
+    .sc-tag.full { background: var(--warn); color: white; }
+    .sc-tag.open { background: var(--good); color: white; }
+    .sc-tag.waitlist {
+      background: color-mix(in srgb, var(--wait) 20%, var(--surface));
+      color: #7a5500;
+      border: 1px solid var(--wait);
+    }
+
+    .sc-action {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 6px;
+    }
+    .sc-seats {
+      font-family: 'Helvetica Neue', sans-serif;
+      font-size: 12px;
+      color: var(--ink-soft);
+      text-align: right;
+    }
+    .sc-seats b { color: var(--ink); font-weight: 700; font-size: 15px; }
+    .sc-btn {
+      border: 1px solid var(--accent);
+      background: var(--surface);
+      color: var(--accent);
+      padding: 6px 12px;
+      font-family: 'Helvetica Neue', sans-serif;
+      font-size: 12px;
+      font-weight: 700;
+      border-radius: 3px;
+      cursor: pointer;
+    }
+    .sc-btn:hover { background: var(--accent); color: var(--surface); }
+    .sc-btn.is-added {
+      background: var(--accent);
+      color: var(--surface);
+    }
+    .sc-btn.is-remove {
+      border-color: var(--warn);
+      color: var(--warn);
+    }
+    .sc-btn.is-remove:hover {
+      background: var(--warn);
+      color: var(--surface);
+    }
+
+    /* Weekly schedule grid */
+    .week-grid {
+      display: grid;
+      grid-template-columns: 50px repeat(5, 1fr);
+      gap: 0;
+      border: 1px solid var(--rule);
+      background: var(--rule-soft);
+      font-family: 'Helvetica Neue', sans-serif;
+      font-size: 11px;
+      height: 520px;
+      position: relative;
+      overflow: hidden;
+    }
+    .week-day-header {
+      background: var(--surface);
+      padding: 6px 4px;
+      text-align: center;
+      font-weight: 700;
+      border-bottom: 2px solid var(--rule);
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+    .week-time-column, .week-day-column {
+      position: relative;
+      background: var(--surface);
+      border-right: 1px solid var(--rule-soft);
+    }
+    .week-day-column:last-child { border-right: none; }
+    .week-time-label {
+      position: absolute;
+      left: 0;
+      right: 2px;
+      font-size: 9px;
+      color: var(--ink-mute);
+      text-align: right;
+      padding-right: 3px;
+      transform: translateY(-50%);
+    }
+    .week-hour-line {
+      position: absolute;
+      left: 0;
+      right: 0;
+      border-top: 1px solid var(--rule-soft);
+      pointer-events: none;
+    }
+    .week-block {
+      position: absolute;
+      left: 2px;
+      right: 2px;
+      background: color-mix(in srgb, var(--accent) 80%, var(--surface));
+      color: white;
+      padding: 3px 5px;
+      border-radius: 3px;
+      font-size: 10px;
+      line-height: 1.2;
+      overflow: hidden;
+      cursor: pointer;
+    }
+    .week-block b { display: block; font-size: 11px; }
+    .week-block.is-conflict {
+      background: var(--warn);
+      border: 2px solid white;
+    }
+
+    /* My schedule summary */
+    .my-schedule-summary {
+      display: flex;
+      justify-content: space-between;
+      padding: 10px 12px;
+      background: var(--rule-soft);
+      border-radius: 4px;
+      margin-bottom: 12px;
+      font-family: 'Helvetica Neue', sans-serif;
+      font-size: 12px;
+    }
+    .mss-stat b {
+      font-size: 18px;
+      display: block;
+      color: var(--ink);
+    }
+    .mss-stat {
+      text-align: center;
+      color: var(--ink-soft);
+    }
+    .mss-conflicts.has-conflict { color: var(--warn); }
+    .mss-conflicts.has-conflict b { color: var(--warn); }
+
+    .selected-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-top: 12px;
+    }
+    .selected-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 8px 10px;
+      border: 1px solid var(--rule);
+      border-radius: 3px;
+      font-family: 'Helvetica Neue', sans-serif;
+      font-size: 12px;
+      background: var(--surface);
+    }
+    .selected-item.conflict {
+      border-color: var(--warn);
+      background: color-mix(in srgb, var(--warn) 6%, var(--surface));
+    }
+    .selected-item .si-id { font-weight: 700; }
+    .selected-item .si-title { color: var(--ink-soft); font-size: 11px; margin-top: 2px; }
+    .selected-item button {
+      background: none;
+      border: 1px solid var(--rule);
+      color: var(--ink-soft);
+      width: 24px;
+      height: 24px;
+      border-radius: 3px;
+      cursor: pointer;
+      font-size: 14px;
+    }
+    .selected-item button:hover { background: var(--warn); color: white; border-color: var(--warn); }
+
+    .empty-state {
+      text-align: center;
+      color: var(--ink-mute);
+      font-family: 'Helvetica Neue', sans-serif;
+      font-size: 12px;
+      padding: 40px 20px;
+    }
+    .loading {
+      text-align: center;
+      padding: 40px;
+      color: var(--ink-soft);
+      font-family: 'Helvetica Neue', sans-serif;
+    }
+    .err {
+      color: var(--warn);
+      background: color-mix(in srgb, var(--warn) 10%, var(--surface));
+      padding: 12px;
+      border-radius: 4px;
+      font-family: 'Helvetica Neue', sans-serif;
+      font-size: 13px;
+    }
+
+    /* Copy button */
+    .copy-btn-row {
+      margin-top: 14px;
+      display: flex;
+      gap: 8px;
+    }
+    .copy-btn {
+      flex: 1;
+      padding: 10px;
+      background: var(--accent);
+      color: var(--surface);
+      border: none;
+      border-radius: 3px;
+      font-family: 'Helvetica Neue', sans-serif;
+      font-weight: 700;
+      font-size: 12px;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      cursor: pointer;
+    }
+    .copy-btn:hover { background: var(--accent-soft); }
+    .copy-btn.copied { background: var(--good); }
+    .clear-btn {
+      padding: 10px 14px;
+      background: transparent;
+      color: var(--warn);
+      border: 1px solid var(--warn);
+      border-radius: 3px;
+      font-family: 'Helvetica Neue', sans-serif;
+      font-weight: 700;
+      font-size: 12px;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      cursor: pointer;
+    }
+    .clear-btn:hover { background: var(--warn); color: var(--surface); }
+  </style>
+</head>
+<body>
+
+<header>
+  <h1>Brookdale Schedule Planner · Spring 2027</h1>
+  <div class="subline" id="subline">Loading data…</div>
+  <div class="disclaimer">
+    <strong>Not a registration tool.</strong> Section availability shown is a snapshot from Brookdale's course search — it refreshes twice daily. Before registering, confirm seat availability and check prerequisites in Self-Service. This planner does not verify prerequisites, program requirements, or registration holds.
+  </div>
+</header>
+
+<main>
+
+  <!-- LEFT: Program / Subject picker -->
+  <section class="panel" id="programPanel">
+    <h2>Start Here</h2>
+    <div class="picker-group">
+      <span class="picker-label">I'm planning for…</span>
+      <div class="program-list" id="programList"></div>
+    </div>
+    <div class="picker-group" id="subjectGroup" style="display:none;">
+      <span class="picker-label">Subject</span>
+      <div id="subjectList"></div>
+    </div>
+  </section>
+
+  <!-- CENTER: Section browser -->
+  <section class="panel" id="browserPanel">
+    <h2>Available Sections</h2>
+    <div class="filter-row" id="filterRow">
+      <div class="filter-group">
+        <span class="filter-group-label">Length</span>
+        <span class="picker-chip is-active" data-filter="pot" data-value="all">All</span>
+        <span class="picker-chip" data-filter="pot" data-value="15W">15-wk</span>
+        <span class="picker-chip" data-filter="pot" data-value="11W">11-wk</span>
+        <span class="picker-chip" data-filter="pot" data-value="7A">7-wk A</span>
+        <span class="picker-chip" data-filter="pot" data-value="7B">7-wk B</span>
+      </div>
+      <div class="filter-group">
+        <span class="filter-group-label">Mode</span>
+        <span class="picker-chip is-active" data-filter="mode" data-value="all">All</span>
+        <span class="picker-chip" data-filter="mode" data-value="in-person">In-Person</span>
+        <span class="picker-chip" data-filter="mode" data-value="online">Online</span>
+      </div>
+      <div class="filter-group">
+        <span class="filter-group-label">Availability</span>
+        <span class="picker-chip is-active" data-filter="avail" data-value="all">All</span>
+        <span class="picker-chip" data-filter="avail" data-value="open">Open seats</span>
+        <span class="picker-chip" data-filter="avail" data-value="waitlist">Short waitlist</span>
+      </div>
+    </div>
+    <div id="sectionList" class="section-list">
+      <div class="empty-state">Pick a program or subject to see sections.</div>
+    </div>
+  </section>
+
+  <!-- RIGHT: My schedule -->
+  <section class="panel" id="schedulePanel">
+    <h2>My Schedule</h2>
+    <div class="my-schedule-summary">
+      <div class="mss-stat">
+        <b id="selCount">0</b>
+        sections
+      </div>
+      <div class="mss-stat">
+        <b id="selCredits">0</b>
+        credits
+      </div>
+      <div class="mss-stat mss-conflicts" id="conflictStat">
+        <b id="conflictCount">0</b>
+        conflicts
+      </div>
+    </div>
+    <div id="weekGrid" class="week-grid"></div>
+    <div id="selectedList" class="selected-list"></div>
+    <div class="copy-btn-row" id="copyRow" style="display:none;">
+      <button class="copy-btn" id="copyBtn">Copy section IDs</button>
+      <button class="clear-btn" id="clearBtn">Clear</button>
+    </div>
+  </section>
+
+</main>
+
+<script>
+(() => {
+  'use strict';
+
+  // -------------------------------------------------------------------------
+  // CONFIG
+  // -------------------------------------------------------------------------
+  // Relative to how this file is published. If deployed under
+  // AI_Examples/schedule-planner/index.html, the data lives at ../data/...
+  const DATA_ROOT = '../data/';
+  const TERM = '27SP';
+
+  // Program templates — hardcoded stubs for the prototype. When the catalog
+  // scrape is ready, this gets replaced with a JSON file loaded from the
+  // same /data directory. Required course codes are matched by prefix+number
+  // (e.g. "NETW 107" matches section COMP-128-DE01C? no — it matches NETW-107-*).
+  const PROGRAMS = {
+    'none': {
+      label: 'Just browsing — let me pick subjects',
+      description: 'Browse any Brookdale subject by prefix.',
+      requirements: null,
+    },
+    'cybersecurity-aas': {
+      label: 'Cybersecurity AAS',
+      description: 'Associate in Applied Science · 60 credits',
+      requirements: [
+        { category: 'Core', courses: ['NETW-107', 'NETW-110', 'NETW-112', 'NETW-237'] },
+        { category: 'Programming', courses: ['COMP-128'] },
+        { category: 'General Ed', courses: ['ENGL-121', 'MATH-125', 'COMM-115'] },
+      ],
+    },
+    'networking-aas': {
+      label: 'Networking AAS',
+      description: 'Associate in Applied Science · 60 credits',
+      requirements: [
+        { category: 'Core', courses: ['NETW-106', 'NETW-107', 'NETW-110', 'NETW-111'] },
+        { category: 'Programming', courses: ['COMP-128'] },
+        { category: 'General Ed', courses: ['ENGL-121', 'MATH-125', 'COMM-115'] },
+      ],
+    },
+    'engineering-as': {
+      label: 'Engineering AS',
+      description: 'Associate in Science · 60 credits',
+      requirements: [
+        { category: 'Core', courses: ['ENGI-121', 'ENGI-216', 'ENGI-230'] },
+        { category: 'Math/Science', courses: ['MATH-171', 'MATH-172', 'PHYS-121'] },
+        { category: 'General Ed', courses: ['ENGL-121', 'COMM-115'] },
+      ],
+    },
+  };
+
+  // Day order & Grid time range — the visual grid shows 8am–10pm M-F. 10pm
+  // covers evening classes without eating too much vertical space.
+  const DAY_ORDER = ['M', 'T', 'W', 'TH', 'F'];
+  const DAY_LABELS = { M: 'Mon', T: 'Tue', W: 'Wed', TH: 'Thu', F: 'Fri' };
+  const GRID_START_MIN = 8 * 60;   // 8:00 AM
+  const GRID_END_MIN   = 22 * 60;  // 10:00 PM
+  const GRID_HEIGHT = 520;
+
+  // -------------------------------------------------------------------------
+  // STATE
+  // -------------------------------------------------------------------------
+  const state = {
+    sections: [],       // all loaded sections, flattened
+    program: 'none',
+    subject: null,      // e.g. 'NETW'
+    filters: { pot: 'all', mode: 'all', avail: 'all' },
+    selected: new Set(), // Section IDs the student picked
+    dataAsOf: null,     // string displayed in subline
+  };
+
+  // -------------------------------------------------------------------------
+  // DATA LOADING
+  // -------------------------------------------------------------------------
+  async function loadData() {
+    const subline = document.getElementById('subline');
+    try {
+      // Fetch manifest; pick the latest snapshot for each POT.
+      const mfResp = await fetch(`${DATA_ROOT}${TERM}/manifest.json`);
+      if (!mfResp.ok) throw new Error(`Manifest fetch failed: ${mfResp.status}`);
+      const manifest = await mfResp.json();
+      if (!manifest.snapshots || manifest.snapshots.length === 0) {
+        throw new Error('No snapshots in manifest.');
+      }
+
+      // Group snapshots by POT; keep the latest of each. The manifest
+      // generator already sorts chronologically, so grabbing .pop() off
+      // each POT's list works.
+      const latestByPot = new Map();
+      for (const snap of manifest.snapshots) {
+        const existing = latestByPot.get(snap.part_of_term);
+        // Simple "latest wins" — compares by date+time string, which is
+        // ISO-ordered.
+        const compareKey = s => `${s.date}T${s.time || '00:00'}`;
+        if (!existing || compareKey(snap) > compareKey(existing)) {
+          latestByPot.set(snap.part_of_term, snap);
+        }
+      }
+
+      // Fetch each file (de-duped since multiple POTs may point at the
+      // same combined file).
+      const uniqueFiles = new Map();
+      for (const snap of latestByPot.values()) {
+        if (!uniqueFiles.has(snap.file)) uniqueFiles.set(snap.file, snap);
+      }
+
+      const fetched = await Promise.all(
+        [...uniqueFiles.entries()].map(async ([file, anySnap]) => {
+          const url = `${DATA_ROOT}${TERM}/${file}`;
+          const resp = await fetch(url);
+          if (!resp.ok) throw new Error(`${file}: ${resp.status}`);
+          const buf = await resp.arrayBuffer();
+          return { file, anySnap, buf };
+        })
+      );
+
+      // Parse workbooks and flatten rows. Tag each row with its POT based
+      // on the manifest's pot_term_filter — this matches the dashboard
+      // pipeline.
+      const allSections = [];
+      for (const { file, buf } of fetched) {
+        const wb = XLSX.read(new Uint8Array(buf), { type: 'array' });
+        const sheetName = wb.SheetNames.find(n => /individual\s*sect/i.test(n))
+                       || wb.SheetNames.find(n => /query\s*result/i.test(n))
+                       || wb.SheetNames[0];
+        const sheet = wb.Sheets[sheetName];
+        const rows = XLSX.utils.sheet_to_json(sheet, { defval: null });
+
+        // Collect all POT entries that reference this file.
+        const potsForFile = [...latestByPot.values()]
+          .filter(s => s.file === file);
+
+        for (const row of rows) {
+          const termVal = String(row.Term || '').trim();
+          // Match row to POT by Term column value.
+          const matchingPot = potsForFile.find(p =>
+            (p.pot_term_filter || '').toUpperCase() === termVal.toUpperCase()
+          );
+          if (!matchingPot) continue;
+          allSections.push(normalizeRow(row, matchingPot.part_of_term));
+        }
+      }
+
+      state.sections = allSections;
+      state.dataAsOf = formatAsOf(latestByPot);
+      subline.textContent = `${allSections.length} Spring 2027 sections loaded · ${state.dataAsOf}`;
+      renderProgramList();
+      renderSubjectList();
+      renderSections();
+      renderMySchedule();
+
+    } catch (err) {
+      console.error(err);
+      subline.innerHTML = `<span class="err">Could not load section data: ${err.message}</span>`;
+    }
+  }
+
+  function formatAsOf(latestByPot) {
+    // Show the freshest timestamp across all loaded snapshots.
+    const snaps = [...latestByPot.values()];
+    if (!snaps.length) return 'unknown date';
+    snaps.sort((a, b) =>
+      `${a.date}T${a.time || '00:00'}`.localeCompare(`${b.date}T${b.time || '00:00'}`)
+    );
+    const latest = snaps[snaps.length - 1];
+    const d = new Date(latest.date + 'T00:00:00');
+    const dateStr = d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+    return latest.time
+      ? `as of ${dateStr} at ${formatTime12h(latest.time)}`
+      : `as of ${dateStr}`;
+  }
+
+  function formatTime12h(hhmm) {
+    if (!hhmm) return '';
+    const [h, m] = hhmm.split(':').map(Number);
+    const period = h >= 12 ? 'PM' : 'AM';
+    const h12 = h === 0 ? 12 : h > 12 ? h - 12 : h;
+    return `${h12}:${String(m).padStart(2, '0')} ${period}`;
+  }
+
+  function normalizeRow(row, pot) {
+    // Extract a stable Section ID. Dashboard's normalizeRawRow handles both
+    // shapes; we do the same here.
+    let section = String(row.Section || '').trim();
+    const course = String(row.Course || '').trim();
+    if (!section && course) {
+      const parts = course.split('-');
+      section = parts.length >= 3 ? course : course;
+    }
+
+    return {
+      section,
+      course,
+      courseCode: extractCourseCode(course),  // e.g. "NETW-107"
+      prefix: extractPrefix(course),           // e.g. "NETW"
+      title: String(row['Course Title'] || '').trim(),
+      capacity: Number(row.Capacity) || 0,
+      enrolled: Number(row['Enrolled Students']) || 0,
+      avail: Number(row['Avail Seats']) || 0,
+      waitlist: Number(row['Wait List']) || 0,
+      credits: Number(row['Course Credit']) || 0,
+      days: parseDays(row['Meeting Days']),
+      timeRange: parseTimeRange(row['Section Start Time']),
+      location: String(row.Location || '').trim(),
+      room: String(row.Room || '').trim(),
+      mode: inferMode(row),
+      instructor: String(row.Instructor || '').trim(),
+      pot,
+      _raw: row,
+    };
+  }
+
+  function extractCourseCode(course) {
+    // "NETW-107-DE01C" -> "NETW-107"
+    const parts = String(course || '').split('-');
+    if (parts.length >= 2) return `${parts[0]}-${parts[1]}`;
+    return course;
+  }
+  function extractPrefix(course) {
+    const parts = String(course || '').split('-');
+    return parts[0] || '';
+  }
+
+  function parseDays(d) {
+    if (!d) return [];
+    // Accept things like "M W", "TH", "M, W, F", possibly multi-meeting "M W, T TH"
+    const s = String(d).replace(/,/g, ' ').toUpperCase();
+    const out = [];
+    // Greedy: TH before T, SU before S
+    const tokens = [];
+    let i = 0;
+    while (i < s.length) {
+      const c = s[i];
+      if (c === ' ') { i++; continue; }
+      if (c === 'T' && s[i + 1] === 'H') { tokens.push('TH'); i += 2; continue; }
+      if (c === 'S' && s[i + 1] === 'U') { tokens.push('SU'); i += 2; continue; }
+      if ('MTWFS'.includes(c)) { tokens.push(c); i++; continue; }
+      i++;
+    }
+    // Dedup, preserve order
+    for (const t of tokens) if (!out.includes(t)) out.push(t);
+    return out.filter(d => DAY_ORDER.includes(d));
+  }
+
+  function parseTimeRange(t) {
+    if (!t) return null;
+    const s = String(t).trim();
+    // Match "9:00 AM-10:15 AM" or "9:00 AM - 10:15 AM" or similar
+    const m = s.match(/(\d{1,2}):(\d{2})\s*(AM|PM)\s*[-–]\s*(\d{1,2}):(\d{2})\s*(AM|PM)/i);
+    if (!m) return null;
+    const toMin = (h, mm, ap) => {
+      let h2 = parseInt(h, 10);
+      if (ap.toUpperCase() === 'PM' && h2 !== 12) h2 += 12;
+      if (ap.toUpperCase() === 'AM' && h2 === 12) h2 = 0;
+      return h2 * 60 + parseInt(mm, 10);
+    };
+    return {
+      startMin: toMin(m[1], m[2], m[3]),
+      endMin: toMin(m[4], m[5], m[6]),
+      display: s,
+    };
+  }
+
+  function inferMode(row) {
+    // Prefer explicit Mode column; fall back to Location.
+    const mode = String(row.Mode || '').toLowerCase();
+    if (mode.includes('online')) return 'online';
+    if (mode.includes('face') || mode.includes('in-person')) return 'in-person';
+    const loc = String(row.Location || '').toLowerCase();
+    if (loc.includes('distance') || loc.includes('de')) return 'online';
+    return 'in-person';
+  }
+
+  // -------------------------------------------------------------------------
+  // RENDER: LEFT PANEL
+  // -------------------------------------------------------------------------
+  function renderProgramList() {
+    const container = document.getElementById('programList');
+    container.innerHTML = '';
+    for (const [key, prog] of Object.entries(PROGRAMS)) {
+      const chip = document.createElement('span');
+      chip.className = 'picker-chip' + (state.program === key ? ' is-active' : '');
+      chip.textContent = prog.label;
+      chip.onclick = () => {
+        state.program = key;
+        state.subject = null;
+        renderProgramList();
+        renderSubjectList();
+        renderSections();
+      };
+      container.appendChild(chip);
+    }
+  }
+
+  function renderSubjectList() {
+    const group = document.getElementById('subjectGroup');
+    const container = document.getElementById('subjectList');
+    container.innerHTML = '';
+
+    if (state.program !== 'none') {
+      group.style.display = 'none';
+      return;
+    }
+    group.style.display = '';
+
+    // Collect all unique prefixes from loaded sections, sorted.
+    const prefixes = [...new Set(state.sections.map(s => s.prefix))].filter(Boolean).sort();
+    for (const p of prefixes) {
+      const count = state.sections.filter(s => s.prefix === p).length;
+      const chip = document.createElement('span');
+      chip.className = 'picker-chip' + (state.subject === p ? ' is-active' : '');
+      chip.textContent = `${p} (${count})`;
+      chip.onclick = () => {
+        state.subject = p;
+        renderSubjectList();
+        renderSections();
+      };
+      container.appendChild(chip);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // RENDER: CENTER PANEL — sections
+  // -------------------------------------------------------------------------
+  function getVisibleSections() {
+    let sections = state.sections.slice();
+
+    // Program filter: restrict to required course codes
+    if (state.program !== 'none' && PROGRAMS[state.program].requirements) {
+      const requiredCodes = new Set();
+      for (const req of PROGRAMS[state.program].requirements) {
+        for (const c of req.courses) requiredCodes.add(c.toUpperCase());
+      }
+      sections = sections.filter(s => requiredCodes.has(s.courseCode.toUpperCase()));
+    }
+
+    // Subject filter
+    if (state.subject) {
+      sections = sections.filter(s => s.prefix === state.subject);
+    }
+
+    // Filter chips
+    if (state.filters.pot !== 'all') {
+      sections = sections.filter(s => s.pot === state.filters.pot);
+    }
+    if (state.filters.mode !== 'all') {
+      sections = sections.filter(s => s.mode === state.filters.mode);
+    }
+    if (state.filters.avail === 'open') {
+      sections = sections.filter(s => s.avail > 0);
+    } else if (state.filters.avail === 'waitlist') {
+      sections = sections.filter(s => s.avail === 0 && s.waitlist > 0 && s.waitlist < 5);
+    }
+
+    // Group by course code for display
+    sections.sort((a, b) => {
+      const c = a.courseCode.localeCompare(b.courseCode);
+      if (c !== 0) return c;
+      return a.section.localeCompare(b.section);
+    });
+
+    return sections;
+  }
+
+  function renderSections() {
+    const container = document.getElementById('sectionList');
+    const visible = getVisibleSections();
+
+    if (state.program === 'none' && !state.subject) {
+      container.innerHTML = '<div class="empty-state">Pick a program or a subject on the left to see sections.</div>';
+      return;
+    }
+    if (visible.length === 0) {
+      container.innerHTML = '<div class="empty-state">No sections match your filters. Try loosening the Length / Mode / Availability filters.</div>';
+      return;
+    }
+
+    container.innerHTML = '';
+    let lastCourse = null;
+    for (const sec of visible) {
+      // Course header break
+      if (sec.courseCode !== lastCourse) {
+        lastCourse = sec.courseCode;
+        const hdr = document.createElement('div');
+        hdr.style.cssText = 'font-family: Helvetica Neue, sans-serif; font-size: 14px; font-weight: 700; margin-top: 14px; padding-bottom: 4px; border-bottom: 1px solid var(--rule-soft); color: var(--ink);';
+        const sampleTitle = visible.find(v => v.courseCode === lastCourse)?.title || '';
+        hdr.textContent = `${lastCourse} · ${sampleTitle}`;
+        container.appendChild(hdr);
+      }
+      container.appendChild(renderSectionCard(sec));
+    }
+  }
+
+  function renderSectionCard(sec) {
+    const el = document.createElement('div');
+    const isSelected = state.selected.has(sec.section);
+    const isFull = sec.avail === 0;
+    el.className = 'section-card' + (isSelected ? ' is-selected' : '') + (isFull && !isSelected ? ' is-full' : '');
+
+    const potTag = `<span class="sc-tag pot-${sec.pot.toLowerCase()}">${
+      sec.pot === '15W' ? '15 wk' : sec.pot === '11W' ? '11 wk' : sec.pot
+    }</span>`;
+    const modeTag = `<span class="sc-tag mode-${sec.mode}">${sec.mode === 'online' ? 'Online' : 'In-person'}</span>`;
+    const availTag = isFull
+      ? (sec.waitlist > 0
+         ? `<span class="sc-tag waitlist">${sec.waitlist} waiting</span>`
+         : `<span class="sc-tag full">Full</span>`)
+      : `<span class="sc-tag open">${sec.avail} open</span>`;
+
+    const daysStr = sec.days.length ? sec.days.map(d => DAY_LABELS[d] || d).join(' · ') : 'Days TBA';
+    const timeStr = sec.timeRange ? sec.timeRange.display : 'Time TBA';
+    const credits = sec.credits ? `${sec.credits} cr` : '';
+
+    el.innerHTML = `
+      <div>
+        <div class="sc-id">${sec.section} ${potTag} ${modeTag} ${availTag}</div>
+        <div class="sc-title">${escapeHtml(sec.title)}</div>
+        <div class="sc-meta">
+          <span><b>${daysStr}</b></span>
+          <span>${timeStr}</span>
+          ${credits ? `<span>${credits}</span>` : ''}
+          ${sec.location ? `<span>${escapeHtml(sec.location)}</span>` : ''}
+          ${sec.instructor ? `<span>${escapeHtml(sec.instructor)}</span>` : ''}
+        </div>
+      </div>
+      <div class="sc-action">
+        <div class="sc-seats"><b>${sec.avail}</b><br>of ${sec.capacity}</div>
+      </div>
+    `;
+    // Button goes below the card for clearer action
+    const btnWrap = el.querySelector('.sc-action');
+    const btn = document.createElement('button');
+    btn.className = 'sc-btn' + (isSelected ? ' is-added is-remove' : '');
+    btn.textContent = isSelected ? '✓ In schedule · Remove' : 'Add to schedule';
+    btn.onclick = () => {
+      if (isSelected) state.selected.delete(sec.section);
+      else state.selected.add(sec.section);
+      renderSections();
+      renderMySchedule();
+    };
+    btnWrap.appendChild(btn);
+    return el;
+  }
+
+  // -------------------------------------------------------------------------
+  // RENDER: RIGHT PANEL — my schedule
+  // -------------------------------------------------------------------------
+  function renderMySchedule() {
+    const selectedSections = state.sections.filter(s => state.selected.has(s.section));
+
+    // Compute conflicts
+    const conflicts = findConflicts(selectedSections);
+
+    // Summary
+    document.getElementById('selCount').textContent = selectedSections.length;
+    const totalCredits = selectedSections.reduce((sum, s) => sum + (s.credits || 0), 0);
+    document.getElementById('selCredits').textContent = totalCredits || 0;
+    const conflictStat = document.getElementById('conflictStat');
+    document.getElementById('conflictCount').textContent = conflicts.sectionIds.size;
+    if (conflicts.sectionIds.size > 0) conflictStat.classList.add('has-conflict');
+    else conflictStat.classList.remove('has-conflict');
+
+    // Week grid
+    renderWeekGrid(selectedSections, conflicts.sectionIds);
+
+    // Selected list
+    renderSelectedList(selectedSections, conflicts.sectionIds);
+
+    // Copy row visibility
+    document.getElementById('copyRow').style.display = selectedSections.length ? 'flex' : 'none';
+  }
+
+  function findConflicts(sections) {
+    // For each pair of sections sharing a day + overlapping time, mark both.
+    const conflictIds = new Set();
+    for (let i = 0; i < sections.length; i++) {
+      for (let j = i + 1; j < sections.length; j++) {
+        const a = sections[i], b = sections[j];
+        if (!a.timeRange || !b.timeRange) continue;
+        const sharedDay = a.days.some(d => b.days.includes(d));
+        if (!sharedDay) continue;
+        const overlap = a.timeRange.startMin < b.timeRange.endMin
+                     && b.timeRange.startMin < a.timeRange.endMin;
+        if (overlap) {
+          conflictIds.add(a.section);
+          conflictIds.add(b.section);
+        }
+      }
+    }
+    return { sectionIds: conflictIds };
+  }
+
+  function renderWeekGrid(sections, conflictIds) {
+    const grid = document.getElementById('weekGrid');
+    grid.innerHTML = '';
+
+    // Day header row
+    const corner = document.createElement('div');
+    corner.className = 'week-day-header';
+    grid.appendChild(corner);
+    for (const d of DAY_ORDER) {
+      const hdr = document.createElement('div');
+      hdr.className = 'week-day-header';
+      hdr.textContent = DAY_LABELS[d];
+      grid.appendChild(hdr);
+    }
+
+    // Time column
+    const timeCol = document.createElement('div');
+    timeCol.className = 'week-time-column';
+    timeCol.style.gridRow = '2';
+    timeCol.style.gridColumn = '1';
+    timeCol.style.position = 'relative';
+    // Hour labels
+    const totalMin = GRID_END_MIN - GRID_START_MIN;
+    const totalGridHeight = GRID_HEIGHT - 28; // subtract header height
+    for (let hour = 8; hour <= 22; hour++) {
+      const mins = hour * 60;
+      if (mins < GRID_START_MIN || mins > GRID_END_MIN) continue;
+      const topPct = ((mins - GRID_START_MIN) / totalMin) * totalGridHeight;
+      const lbl = document.createElement('div');
+      lbl.className = 'week-time-label';
+      lbl.style.top = `${topPct}px`;
+      const h12 = hour === 0 ? 12 : hour > 12 ? hour - 12 : hour;
+      const amPm = hour >= 12 ? 'p' : 'a';
+      lbl.textContent = `${h12}${amPm}`;
+      timeCol.appendChild(lbl);
+    }
+    grid.appendChild(timeCol);
+
+    // Day columns with blocks
+    for (const day of DAY_ORDER) {
+      const col = document.createElement('div');
+      col.className = 'week-day-column';
+      // Hour lines
+      for (let hour = 8; hour <= 22; hour++) {
+        const mins = hour * 60;
+        const topPct = ((mins - GRID_START_MIN) / totalMin) * totalGridHeight;
+        const line = document.createElement('div');
+        line.className = 'week-hour-line';
+        line.style.top = `${topPct}px`;
+        col.appendChild(line);
+      }
+      // Blocks for sections meeting on this day
+      for (const sec of sections) {
+        if (!sec.days.includes(day) || !sec.timeRange) continue;
+        const startMin = Math.max(sec.timeRange.startMin, GRID_START_MIN);
+        const endMin = Math.min(sec.timeRange.endMin, GRID_END_MIN);
+        if (endMin <= startMin) continue;
+        const topPct = ((startMin - GRID_START_MIN) / totalMin) * totalGridHeight;
+        const heightPct = ((endMin - startMin) / totalMin) * totalGridHeight;
+        const block = document.createElement('div');
+        block.className = 'week-block' + (conflictIds.has(sec.section) ? ' is-conflict' : '');
+        block.style.top = `${topPct}px`;
+        block.style.height = `${heightPct}px`;
+        block.innerHTML = `<b>${escapeHtml(sec.courseCode)}</b>${escapeHtml(sec.section.split('-').pop() || '')}`;
+        block.title = `${sec.section} · ${sec.title}\n${sec.timeRange.display}\n${sec.location}`;
+        col.appendChild(block);
+      }
+      grid.appendChild(col);
+    }
+  }
+
+  function renderSelectedList(sections, conflictIds) {
+    const container = document.getElementById('selectedList');
+    container.innerHTML = '';
+    if (sections.length === 0) {
+      container.innerHTML = '<div class="empty-state" style="padding: 20px;">No sections added yet. Add sections from the list to see them here.</div>';
+      return;
+    }
+    for (const sec of sections) {
+      const item = document.createElement('div');
+      item.className = 'selected-item' + (conflictIds.has(sec.section) ? ' conflict' : '');
+      item.innerHTML = `
+        <div>
+          <div class="si-id">${sec.section}${conflictIds.has(sec.section) ? ' ⚠' : ''}</div>
+          <div class="si-title">${escapeHtml(sec.title)} · ${sec.days.join(' ')} ${sec.timeRange ? sec.timeRange.display : 'TBA'}</div>
+        </div>
+        <button title="Remove">×</button>
+      `;
+      item.querySelector('button').onclick = () => {
+        state.selected.delete(sec.section);
+        renderSections();
+        renderMySchedule();
+      };
+      container.appendChild(item);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // FILTER WIRING
+  // -------------------------------------------------------------------------
+  document.getElementById('filterRow').addEventListener('click', e => {
+    const chip = e.target.closest('.picker-chip');
+    if (!chip) return;
+    const filter = chip.dataset.filter;
+    const value = chip.dataset.value;
+    if (!filter) return;
+    state.filters[filter] = value;
+    // Toggle active class within this filter group
+    chip.parentElement.querySelectorAll('.picker-chip').forEach(c => {
+      c.classList.toggle('is-active', c === chip);
+    });
+    renderSections();
+  });
+
+  // -------------------------------------------------------------------------
+  // COPY / CLEAR
+  // -------------------------------------------------------------------------
+  document.getElementById('copyBtn').onclick = () => {
+    const ids = [...state.selected].join('\n');
+    navigator.clipboard.writeText(ids).then(() => {
+      const btn = document.getElementById('copyBtn');
+      btn.classList.add('copied');
+      btn.textContent = 'Copied!';
+      setTimeout(() => {
+        btn.classList.remove('copied');
+        btn.textContent = 'Copy section IDs';
+      }, 2000);
+    });
+  };
+  document.getElementById('clearBtn').onclick = () => {
+    if (confirm('Remove all sections from your schedule?')) {
+      state.selected.clear();
+      renderSections();
+      renderMySchedule();
+    }
+  };
+
+  // -------------------------------------------------------------------------
+  // HELPERS
+  // -------------------------------------------------------------------------
+  function escapeHtml(s) {
+    return String(s || '').replace(/[&<>"']/g, c => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[c]));
+  }
+
+  // -------------------------------------------------------------------------
+  // BOOT
+  // -------------------------------------------------------------------------
+  loadData();
+
+})();
+</script>
+
+</body>
+</html>
