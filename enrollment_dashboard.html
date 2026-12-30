@@ -2,26 +2,50 @@
 <!--
   Enrollment Dashboard — Brookdale Community College
   ====================================================
-  Version:  v5.47
-  Date:     December 27, 2026
-  Features: Feature — time-of-day awareness for twice-daily Spring scrapes.
-            With Phase 2 automation now producing timestamped filenames
-            (_MMDDYY_HHMM.xlsx) for Spring's 5:22 AM and 4:47 PM runs, the
-            dashboard needs to distinguish same-date snapshots or it would
-            treat them as one point. Changes:
-              - manifestTime (HH:MM) now carried from manifest entry
-                through ingestRowsSilent onto the snapshot object as .time
-              - Snapshot labels show "· 6:52 PM" tag when time is present
-                (date-only snapshots unchanged — Laura, Fall, Winterim)
-              - "Latest report: …" line appends the time tag similarly
-              - Snapshot sort order uses date, then time, so morning scrape
-                sorts before evening scrape; "latest-in-array" semantics
-                used throughout the dashboard automatically pick the most
-                recent timestamped snapshot
-              - New fmtTimeShort() helper for the formatting
-            Backward-compatible: snapshots without a time field (Winterim,
-            Fall archive, Laura's manual uploads) render exactly as before.
-            Built on v5.46.
+  Version:  v5.49
+  Date:     December 29, 2026
+  Features: Feature — Intraday trend sparkline next to the Intraday
+            Movement badge (v5.48). One bar per day of paired AM/PM
+            snapshots for the active (term, POT), bar height proportional
+            to that day's total seat movements, current day outlined.
+            Trailing 30-day window so the chart stays legible through a
+            full registration season. Quiet days (<= 2 movements) render
+            in rule-gray so the trend between quiet and active days is
+            visually obvious. Hover tooltip lists the whole series with
+            dates and counts. Shows only when 2+ days of history exist —
+            a lone first day gets the badge but no sparkline.
+            Built on v5.48.
+
+  v5.48 (previous):
+            Intraday Movement badge in the header subline.
+            Surfaces the AM→PM delta for days when multiple timestamped
+            snapshots exist for the active (term, POT) — which right now
+            is only Spring, since it's the only twice-daily term. The
+            badge answers "is the 5:37 PM scrape earning its keep today?"
+            at a glance, so the twice-daily decision has running
+            evidence rather than needing to be computed manually.
+            Chip format: "5:22 AM → 5:37 PM: +12 net · 47 changes"
+            Tooltip breaks out: net enrollment, total seat movements,
+            sections newly FULL today, sections newly pressured
+            (waitlist ≥ 5). On quiet days where the two legs are within
+            2 movements, the chip renders in a muted gray — the badge
+            still appears so the reader knows the comparison ran, but
+            the color says "PM scrape didn't add much today."
+            Hides entirely for date-only snapshots (Laura, Winterim,
+            Fall archive) — there's no intraday pair to compute from.
+            Added new computeIntraday() helper and .intraday-badge
+            styling. Built on v5.47.
+
+  v5.47 (previous):
+            Time-of-day awareness for twice-daily Spring scrapes. With
+            Phase 2 automation now producing timestamped filenames
+            (_MMDDYY_HHMM.xlsx) for Spring's 5:22 AM and 5:37 PM runs,
+            the dashboard needed to distinguish same-date snapshots or
+            it would treat them as one point. manifestTime carried from
+            manifest entry onto snapshot.time; labels show "· 6:52 PM"
+            tag; snapshot sort uses date-then-time. Added fmtTimeShort()
+            helper. Backward-compatible for date-only snapshots. Built
+            on v5.46.
 
   v5.46 (previous):
             normalizeRawRow now aliases the legacy "Section Times" column
@@ -820,6 +844,69 @@
     background: color-mix(in srgb, var(--warn) 18%, var(--surface));
     color: var(--warn);
     border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent);
+  }
+
+  /* v5.48: Intraday Movement badge. Renders only when the active (term, POT)
+     has 2+ snapshots dated today (i.e., morning AND evening scrapes landed).
+     Communicates whether the evening scrape captured meaningful change vs.
+     the morning scrape — the "is twice-daily worth it" question. Muted
+     neutral styling so it doesn't compete with the freshness badge; the
+     interesting detail (section counts, threshold crossings) lives in the
+     tooltip so the header stays compact. */
+  .intraday-badge {
+    display: inline-block;
+    margin-left: 6px;
+    padding: 2px 9px;
+    border-radius: 10px;
+    font-family: 'Helvetica Neue', sans-serif;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    font-style: normal;
+    vertical-align: 2px;
+    cursor: help;
+    line-height: 1.5;
+    background: color-mix(in srgb, var(--info, #3b82f6) 14%, var(--surface));
+    color: var(--info, #3b82f6);
+    border: 1px solid color-mix(in srgb, var(--info, #3b82f6) 36%, transparent);
+  }
+  /* When intraday showed essentially no change (both legs within 2 total
+     seat movements across all sections), render muted gray — the badge
+     still appears so the user knows comparison exists, but visually it
+     says "nothing happened today, PM scrape didn't earn its keep today." */
+  .intraday-badge.is-quiet {
+    background: color-mix(in srgb, var(--ink-mute, #94a3b8) 12%, var(--surface));
+    color: var(--ink-soft);
+    border: 1px solid var(--rule);
+  }
+
+  /* v5.49: Intraday trend sparkline. One bar per day where paired AM/PM
+     snapshots exist for the active (term, POT), height proportional to
+     that day's total seat movements. Shows whether the PM scrape's
+     value is trending up (registration heating up) or down (diminishing
+     returns). Sits inline next to the intraday badge; the tooltip
+     spells out the dates and counts. */
+  .intraday-trend {
+    display: inline-block;
+    margin-left: 6px;
+    vertical-align: 1px;
+    cursor: help;
+    line-height: 0;
+  }
+  .intraday-trend svg {
+    display: block;
+  }
+  .intraday-trend .itr-bar {
+    fill: var(--info, #3b82f6);
+  }
+  .intraday-trend .itr-bar.is-today {
+    fill: color-mix(in srgb, var(--info, #3b82f6) 100%, transparent);
+    stroke: var(--ink);
+    stroke-width: 0.5;
+  }
+  .intraday-trend .itr-bar.is-quiet {
+    fill: var(--rule);
   }
 
   /* "What's new" button in the subline. Restrained typographic treatment
@@ -3056,6 +3143,8 @@
   <div class="subline" id="subline">
     <span id="reportDate">No data loaded</span>
     <span id="freshnessBadge" class="freshness-badge" style="display:none" title=""></span>
+    <span id="intradayBadge" class="intraday-badge" style="display:none" title=""></span>
+    <span id="intradayTrend" class="intraday-trend" style="display:none" title=""></span>
     <span class="pipe">|</span>
     <span id="disciplineSummary">No disciplines selected</span>
     <span class="pipe">|</span>
@@ -4781,6 +4870,240 @@
     return `Back to ${termShort} 15-week`;
   }
 
+  // v5.48: Compute the AM→PM intraday delta for the active (term, POT).
+  // Returns an object describing the day's within-day change, or null if no
+  // such comparison is possible (<2 timestamped snapshots dated today for
+  // the active view).
+  //
+  // The comparison picks the EARLIEST and LATEST snapshots dated today for
+  // the active (term, POT) — typically the 5:22 AM scrape and the 5:37 PM
+  // scrape. Section-level deltas are computed by joining on Section ID.
+  //
+  // Returned shape:
+  //   {
+  //     amSnap, pmSnap,          // the two snapshots being compared
+  //     sectionsChanged,         // count of sections whose Enrolled changed
+  //     totalMovements,          // sum of |delta| across all changed sections
+  //     netDelta,                // signed sum of deltas (net enrollment change)
+  //     newlyFull,               // sections that went from has-seats to FULL
+  //     newlyPressured,          // sections that crossed waitlist>=5 threshold
+  //   }
+  function computeIntraday(snap) {
+    if (!snap || !snap.time) return null;
+    // Find all timestamped snapshots for the same (term, POT, date) as the
+    // active snapshot. If there's only one, no intraday comparison exists.
+    const sameDay = state.snapshots.filter(s =>
+      s.term === snap.term
+      && s.part_of_term === snap.part_of_term
+      && s.date === snap.date
+      && s.time
+    );
+    if (sameDay.length < 2) return null;
+    sameDay.sort((a, b) => (a.time || '').localeCompare(b.time || ''));
+    const amSnap = sameDay[0];
+    const pmSnap = sameDay[sameDay.length - 1];
+    if (amSnap === pmSnap) return null;
+
+    // Index AM rows by Section ID for O(n) delta join.
+    const amBySection = new Map();
+    for (const r of amSnap.rows) {
+      if (r.Section) amBySection.set(r.Section, r);
+    }
+
+    let sectionsChanged = 0;
+    let totalMovements = 0;
+    let netDelta = 0;
+    let newlyFull = 0;
+    let newlyPressured = 0;
+
+    for (const pmR of pmSnap.rows) {
+      const amR = amBySection.get(pmR.Section);
+      if (!amR) continue;
+      const amEnr = Number(amR['Enrolled Students']) || 0;
+      const pmEnr = Number(pmR['Enrolled Students']) || 0;
+      const d = pmEnr - amEnr;
+      if (d !== 0) {
+        sectionsChanged += 1;
+        totalMovements += Math.abs(d);
+        netDelta += d;
+      }
+      // Threshold crossings
+      const cap = Number(pmR.Capacity) || 0;
+      const amCap = Number(amR.Capacity) || cap;
+      const amWasFull = amCap > 0 && amEnr >= amCap;
+      const pmIsFull = cap > 0 && pmEnr >= cap;
+      if (!amWasFull && pmIsFull) newlyFull += 1;
+
+      const amWl = Number(amR['Wait List']) || 0;
+      const pmWl = Number(pmR['Wait List']) || 0;
+      if (amWl < 5 && pmWl >= 5) newlyPressured += 1;
+    }
+
+    return {
+      amSnap,
+      pmSnap,
+      sectionsChanged,
+      totalMovements,
+      netDelta,
+      newlyFull,
+      newlyPressured,
+    };
+  }
+
+  // v5.49: Compute intraday history across all dates where paired
+  // timestamped snapshots exist for the given (term, POT). Returns a
+  // chronologically sorted array of { date, totalMovements, netDelta }
+  // — one entry per date that has 2+ timestamped snapshots. Empty if
+  // no history exists (first day of twice-daily, or term that isn't
+  // twice-daily). Capped at the most recent 30 days so the sparkline
+  // stays legible as registration seasons stretch on.
+  function computeIntradayHistory(termCode, pot) {
+    const byDate = new Map();
+    for (const s of state.snapshots) {
+      if (s.term !== termCode) continue;
+      if (s.part_of_term !== pot) continue;
+      if (!s.time) continue;
+      if (!byDate.has(s.date)) byDate.set(s.date, []);
+      byDate.get(s.date).push(s);
+    }
+
+    const result = [];
+    for (const [date, snaps] of byDate) {
+      if (snaps.length < 2) continue;
+      snaps.sort((a, b) => (a.time || '').localeCompare(b.time || ''));
+      const amSnap = snaps[0];
+      const pmSnap = snaps[snaps.length - 1];
+      if (amSnap === pmSnap) continue;
+
+      const amBySection = new Map();
+      for (const r of amSnap.rows) {
+        if (r.Section) amBySection.set(r.Section, r);
+      }
+      let totalMovements = 0;
+      let netDelta = 0;
+      for (const pmR of pmSnap.rows) {
+        const amR = amBySection.get(pmR.Section);
+        if (!amR) continue;
+        const d = (Number(pmR['Enrolled Students']) || 0)
+                - (Number(amR['Enrolled Students']) || 0);
+        if (d !== 0) {
+          totalMovements += Math.abs(d);
+          netDelta += d;
+        }
+      }
+      result.push({ date, totalMovements, netDelta });
+    }
+    result.sort((a, b) => a.date.localeCompare(b.date));
+    // Cap at most-recent 30 entries — the sparkline becomes illegible past
+    // that and a 30-day trailing window is plenty for a trend read.
+    return result.length > 30 ? result.slice(-30) : result;
+  }
+
+  // v5.49: Render the intraday history as a mini SVG bar chart. Each bar is
+  // one day's total seat movements; bar height scales to the max in the
+  // window so the trend is visible regardless of absolute magnitude. The
+  // current day's bar is outlined so it reads as "today" at a glance.
+  function renderIntradaySparkline(history) {
+    if (!history || history.length < 2) return '';
+    const barW = 3;
+    const barGap = 1;
+    const h = 16;
+    const n = history.length;
+    const w = n * (barW + barGap) - barGap;
+    const maxMove = Math.max(1, ...history.map(d => d.totalMovements));
+    // Reserve 1px at the bottom so the baseline isn't flush with the chip.
+    const usable = h - 1;
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const bars = history.map((d, i) => {
+      // Guarantee a visible bar even on zero-movement days (1px baseline),
+      // so the sparkline reads as a row of days rather than blanks.
+      const bh = d.totalMovements === 0 ? 1 : Math.max(1, Math.round((d.totalMovements / maxMove) * usable));
+      const x = i * (barW + barGap);
+      const y = h - bh;
+      const cls = d.date === todayStr ? 'itr-bar is-today'
+                : d.totalMovements <= 2 ? 'itr-bar is-quiet'
+                : 'itr-bar';
+      return `<rect x="${x}" y="${y}" width="${barW}" height="${bh}" class="${cls}"></rect>`;
+    }).join('');
+    return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" aria-hidden="true">${bars}</svg>`;
+  }
+
+  function updateIntradayBadge(snap) {
+    const badge = el('intradayBadge');
+    const trend = el('intradayTrend');
+    if (badge) {
+      badge.style.display = 'none';
+      badge.className = 'intraday-badge';
+      badge.textContent = '';
+      badge.title = '';
+    }
+    if (trend) {
+      trend.style.display = 'none';
+      trend.innerHTML = '';
+      trend.title = '';
+    }
+    if (!badge) return;
+
+    if (!snap || state.loadStatus !== 'loaded') return;
+    const intra = computeIntraday(snap);
+    if (!intra) return;
+
+    const amLabel = fmtTimeShort(intra.amSnap.time);
+    const pmLabel = fmtTimeShort(intra.pmSnap.time);
+    const netStr = intra.netDelta > 0
+      ? `+${intra.netDelta}`
+      : (intra.netDelta < 0 ? `${intra.netDelta}` : '0');
+
+    // Compact chip text — net change leads because that's the headline
+    // metric; total movements hints at churn when net is small.
+    badge.textContent = `${amLabel} → ${pmLabel}: ${netStr} net · ${intra.totalMovements} changes`;
+
+    // Quiet styling when both legs are essentially identical. Threshold
+    // of 2 total movements catches "nothing happened" without being so
+    // tight that minor adjustments always read as "quiet."
+    if (intra.totalMovements <= 2) badge.classList.add('is-quiet');
+
+    // Tooltip: the full breakdown. Keeps the chip compact in the header
+    // while making the detail available on hover.
+    const parts = [];
+    parts.push(`Intraday change for ${fmtDate(snap.date)} (${amLabel} → ${pmLabel}):`);
+    parts.push(`  Net enrollment: ${netStr} across ${intra.sectionsChanged} section${intra.sectionsChanged === 1 ? '' : 's'}`);
+    parts.push(`  Total seat movements: ${intra.totalMovements} (sum of absolute changes)`);
+    if (intra.newlyFull > 0) {
+      parts.push(`  Sections newly FULL today: ${intra.newlyFull}`);
+    }
+    if (intra.newlyPressured > 0) {
+      parts.push(`  Sections newly pressured (waitlist ≥ 5): ${intra.newlyPressured}`);
+    }
+    if (intra.totalMovements <= 2) {
+      parts.push(`  (Quiet day — the evening scrape added little new information.)`);
+    } else if (intra.newlyFull > 0 || intra.newlyPressured > 0) {
+      parts.push(`  Evening scrape caught decision-worthy events the morning scrape missed.`);
+    }
+    badge.title = parts.join('\n');
+    badge.style.display = 'inline-block';
+
+    // v5.49: Trend sparkline — one bar per day of paired-snapshot history
+    // for the active (term, POT), capped at the last 30 days. Renders only
+    // when at least 2 days of history exist so a lone day doesn't display
+    // as a solitary bar.
+    if (trend) {
+      const history = computeIntradayHistory(snap.term, snap.part_of_term);
+      if (history.length >= 2) {
+        trend.innerHTML = renderIntradaySparkline(history);
+        // Tooltip spells out the series — dates + total movements. Reader
+        // can hover and see "Dec 27: 45 · Dec 28: 62 · Dec 29: 47" etc.
+        const tt = history.map(d => {
+          const ds = (d.date || '').slice(5);  // MM-DD
+          const net = d.netDelta > 0 ? `+${d.netDelta}` : `${d.netDelta}`;
+          return `  ${ds}: ${d.totalMovements} changes (${net} net)`;
+        }).join('\n');
+        trend.title = `Intraday trend — last ${history.length} day${history.length === 1 ? '' : 's'} with paired AM/PM snapshots:\n${tt}\n\nBar height = total seat movements that day. Taller = more intraday activity = PM scrape earning more of its slot. Flat grays = quiet days.`;
+        trend.style.display = 'inline-block';
+      }
+    }
+  }
+
   // v5.33: Short badge text for a lifecycle state
   function lifecycleBadge(lc) {
     switch (lc) {
@@ -4848,6 +5171,13 @@
         }
       }
     }
+
+    // v5.48: Intraday Movement badge. Shows the AM→PM delta for days when
+    // multiple timestamped snapshots exist for the active (term, POT) —
+    // i.e., when Spring's 5:22 AM and 5:37 PM scrapes have both landed.
+    // Communicates whether the second scrape actually captured meaningful
+    // registration activity vs. being a near-duplicate of the morning.
+    updateIntradayBadge(snap);
 
     // v5.33: Title subtitle shows the ACTIVE (term, POT) context, pulled
     // from state.activeTerm + state.activePartOfTerm. Pill shows the
