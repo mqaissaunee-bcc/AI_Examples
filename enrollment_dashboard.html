@@ -2,9 +2,23 @@
 <!--
   Enrollment Dashboard — Brookdale Community College
   ====================================================
-  Version:  v5.49
-  Date:     December 29, 2026
-  Features: Feature — Intraday trend sparkline next to the Intraday
+  Version:  v5.50
+  Date:     December 31, 2026
+  Features: Change — gated the Intraday Movement badge and trend
+            sparkline (v5.48 / v5.49) behind the URL flag ?intraday=1.
+            The whole-spring tracking stays running in the background so
+            we accumulate a real sample size by May, but the metric
+            isn't surfaced to anyone who loads the dashboard without the
+            flag — it was noise for chairs/deans who don't need the
+            scrape-cadence evaluation question answered. Open the
+            dashboard at its normal URL and the badge is invisible;
+            append ?intraday=1 and both chip and sparkline render as
+            before. Soft hide, not security — anyone who guesses the
+            flag sees it, which is fine (data isn't confidential).
+            Built on v5.49.
+
+  v5.49 (previous):
+            Intraday trend sparkline next to the Intraday
             Movement badge (v5.48). One bar per day of paired AM/PM
             snapshots for the active (term, POT), bar height proportional
             to that day's total seat movements, current day outlined.
@@ -5028,6 +5042,21 @@
     return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" aria-hidden="true">${bars}</svg>`;
   }
 
+  // v5.50: Intraday badge + sparkline are gated behind ?intraday=1 in the
+  // URL. The scrape-pattern evaluation metric is useful to Q while he
+  // decides whether to keep twice-daily Spring scraping, but it would just
+  // add visual noise for everyone else who loads the dashboard. The gate
+  // is URL-flag soft-hide — not confidential, not security; anyone who
+  // guesses the flag can see it, which is fine for this data.
+  // Check once at module load so we don't re-parse on every render.
+  const INTRADAY_FLAG = (() => {
+    try {
+      return new URLSearchParams(window.location.search).get('intraday') === '1';
+    } catch (e) {
+      return false;
+    }
+  })();
+
   function updateIntradayBadge(snap) {
     const badge = el('intradayBadge');
     const trend = el('intradayTrend');
@@ -5043,6 +5072,9 @@
       trend.title = '';
     }
     if (!badge) return;
+
+    // v5.50: Hide entirely unless the URL flag is set.
+    if (!INTRADAY_FLAG) return;
 
     if (!snap || state.loadStatus !== 'loaded') return;
     const intra = computeIntraday(snap);
