@@ -2,9 +2,23 @@
 <!--
   Enrollment Dashboard — Brookdale Community College
   ====================================================
-  Version:  v5.50
+  Version:  v5.51
   Date:     December 31, 2026
-  Features: Change — gated the Intraday Movement badge and trend
+  Features: Fix — intraday trend sparkline was rendering but invisible
+            when every day in the window had 0 movements (typical during
+            the winter-break quiet period). Two issues:
+              - Every bar was forced to a 1px minimum height — too short
+                to actually see
+              - The "quiet day" color (--rule) had near-zero contrast
+                against the cream dashboard background
+            Now: minimum bar height is 3px so a row of all-zero days
+            still reads as a visible baseline, and quiet bars use a
+            60%-alpha --ink-mute gray that contrasts clearly with the
+            surface. Real nonzero days still scale proportionally.
+            Built on v5.50.
+
+  v5.50 (previous):
+            Gated the Intraday Movement badge and trend
             sparkline (v5.48 / v5.49) behind the URL flag ?intraday=1.
             The whole-spring tracking stays running in the background so
             we accumulate a real sample size by May, but the metric
@@ -919,8 +933,12 @@
     stroke: var(--ink);
     stroke-width: 0.5;
   }
+  /* v5.51: Quiet bars need to be visible against the cream background —
+     the earlier --rule color (#d6cfbe) was too close to --surface and
+     reads as invisible. Use --ink-mute at 60% alpha for a clearly-visible
+     but still-muted gray that says "nothing happened" without vanishing. */
   .intraday-trend .itr-bar.is-quiet {
-    fill: var(--rule);
+    fill: color-mix(in srgb, var(--ink-mute, #8d9087) 60%, transparent);
   }
 
   /* "What's new" button in the subline. Restrained typographic treatment
@@ -5029,9 +5047,12 @@
     const usable = h - 1;
     const todayStr = new Date().toISOString().slice(0, 10);
     const bars = history.map((d, i) => {
-      // Guarantee a visible bar even on zero-movement days (1px baseline),
-      // so the sparkline reads as a row of days rather than blanks.
-      const bh = d.totalMovements === 0 ? 1 : Math.max(1, Math.round((d.totalMovements / maxMove) * usable));
+      // v5.51: Guarantee a visible bar even on zero-movement days. The
+      // earlier 1px minimum was invisible against the cream background —
+      // bumped to 3px so the "row of days" is clearly readable even when
+      // every day is quiet. Real nonzero days still scale proportionally
+      // above that floor.
+      const bh = d.totalMovements === 0 ? 3 : Math.max(3, Math.round((d.totalMovements / maxMove) * usable));
       const x = i * (barW + barGap);
       const y = h - bh;
       const cls = d.date === todayStr ? 'itr-bar is-today'
